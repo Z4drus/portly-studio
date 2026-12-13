@@ -190,7 +190,7 @@ func renderDetailed(_ status: PortlyStatus) -> String {
 
 struct Portly: ParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "portly",
+        commandName: PortlyVariant.current.commandName,
         abstract: "Control Portly, the macOS dev server manager.",
         discussion: """
         Portly keeps local dev servers running on fixed ports, restarts them when \
@@ -911,7 +911,7 @@ private struct ForeverState: Codable {
 }
 
 private enum ForeverManager {
-    static let label = "dev.portly.forever"
+    static var label: String { PortlyVariant.current.foreverLabel }
 
     static var domain: String { "gui/\(getuid())" }
     static var service: String { "\(domain)/\(label)" }
@@ -920,7 +920,8 @@ private enum ForeverManager {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
     static var appExecutable: String {
-        let custom = "/Applications/Portly Custom.app/Contents/MacOS/Portly"
+        let custom = "/Applications/\(PortlyVariant.current.appName).app/Contents/MacOS/\(PortlyVariant.current.executableName)"
+        if PortlyVariant.current.isRemote { return custom }
         return FileManager.default.fileExists(atPath: custom) ? custom : "/Applications/Portly.app/Contents/MacOS/Portly"
     }
 
@@ -936,7 +937,7 @@ private enum ForeverManager {
 
     static func enable(options: GlobalOptions) throws -> ForeverState {
         guard FileManager.default.isExecutableFile(atPath: appExecutable) else {
-            throw ValidationError("Install /Applications/Portly Custom.app first with ./build.sh --run.")
+            throw ValidationError("Install /Applications/\(PortlyVariant.current.appName).app first with ./build.sh --run.")
         }
 
         let activeServers = try stopCurrentApp(options: options)

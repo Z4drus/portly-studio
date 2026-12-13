@@ -94,7 +94,11 @@ struct ProjectDropTarget: ViewModifier {
                 ProjectFileDrop.loadURLs(from: providers) { urls in
                     guard !urls.isEmpty else { return }
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let result = ProjectFileDrop.copy(urls: urls, toRoot: project.root)
+                        // A remote project's root is on the host: the files
+                        // are sent there, not copied on this Mac.
+                        let result = Workplace.isRemote
+                            ? RemoteFiles.upload(urls: urls, toRoot: project.root, alias: RemoteHost.shared.alias)
+                            : ProjectFileDrop.copy(urls: urls, toRoot: project.root)
                         DispatchQueue.main.async { show(result) }
                     }
                 }
@@ -128,9 +132,9 @@ struct ProjectDropTarget: ViewModifier {
             VStack(spacing: 10) {
                 NucleoIconView(.dropZone, size: 34)
                     .foregroundStyle(Color.accentColor)
-                Text("Drop to copy into \(project.name)")
+                Text(Workplace.isRemote ? "Drop to send to \(project.name) on the host" : "Drop to copy into \(project.name)")
                     .font(PortlyTypography.title)
-                Text(NSString(string: project.root).abbreviatingWithTildeInPath)
+                Text(Workplace.isRemote ? project.root : NSString(string: project.root).abbreviatingWithTildeInPath)
                     .font(PortlyTypography.metadata)
                     .foregroundStyle(.secondary)
             }
@@ -187,13 +191,15 @@ private struct DropToast: View {
                 .controlSize(.small)
                 .help("Type the file names into the focused terminal, without sending")
 
-                Button {
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: NSString(string: project.root).expandingTildeInPath)
-                } label: {
-                    NucleoLabel("Reveal", icon: .folder, size: 12)
+                if Workplace.readsProjectFiles {
+                    Button {
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: NSString(string: project.root).expandingTildeInPath)
+                    } label: {
+                        NucleoLabel("Reveal", icon: .folder, size: 12)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
 
             Button(action: onDismiss) {
@@ -220,7 +226,8 @@ private struct DropToast: View {
         if count == 0 {
             return outcome.failed.isEmpty ? "Nothing to copy" : "Copy failed"
         }
-        return count == 1 ? "1 file copied to the project root" : "\(count) files copied to the project root"
+        let verb = Workplace.isRemote ? "sent" : "copied"
+        return count == 1 ? "1 file \(verb) to the project root" : "\(count) files \(verb) to the project root"
     }
 
     private var detail: String {

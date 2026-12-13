@@ -3,6 +3,7 @@ import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
 import Network
+import PortlyCore
 import UserNotifications
 
 /// Keeps the Mac awake while agents work, then lets it sleep for real.
@@ -209,6 +210,10 @@ final class KeepAwake: ObservableObject {
     /// usually both. Shells are left out: a `tail -f` or a dev server in a
     /// quick terminal would otherwise keep the Mac up forever, lid closed.
     private func currentWorkingCount(now: Date) -> Int {
+        // The remote variant's agents work on their host, which stays up on
+        // its own: this Mac is free to sleep, and its local Claude sessions
+        // are the other app's to count.
+        guard !PortlyVariant.current.isRemote else { return 0 }
         let terminals = StudioWorkspace.shared.workingPaneCount(now: now, agentsOnly: true)
         let claude = MainActor.assumeIsolated { UsageCenter.shared.busyClaudeSessionCount }
         return max(terminals, claude)
@@ -274,7 +279,7 @@ final class KeepAwake: ObservableObject {
         let result = IOPMAssertionCreateWithName(
             "PreventUserIdleSystemSleep" as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            "Portly Custom: coding agents are working" as CFString,
+            "\(PortlyVariant.current.appName): coding agents are working" as CFString,
             &id
         )
         if result == kIOReturnSuccess {
@@ -323,7 +328,7 @@ final class KeepAwake: ObservableObject {
             let result = IOPMAssertionCreateWithName(
                 "PreventUserIdleDisplaySleep" as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "Portly Custom: keeping the screen on while agents work" as CFString,
+                "\(PortlyVariant.current.appName): keeping the screen on while agents work" as CFString,
                 &id
             )
             if result == kIOReturnSuccess { screenAssertion = id }

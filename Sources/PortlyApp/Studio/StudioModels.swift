@@ -1,4 +1,5 @@
 import Foundation
+import PortlyCore
 
 // MARK: - Terminal sessions (what lives in ~/.config/portly/studio.json)
 
@@ -523,10 +524,7 @@ final class StudioStore {
     }
 
     static var defaultURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config", isDirectory: true)
-            .appendingPathComponent("portly", isDirectory: true)
-            .appendingPathComponent("studio.json")
+        PortlyPaths.configDirectory.appendingPathComponent("studio.json")
     }
 
     static func read(from url: URL) -> StudioConfig? {

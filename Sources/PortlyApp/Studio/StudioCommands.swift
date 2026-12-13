@@ -33,8 +33,10 @@ struct StudioCommands: Commands {
                 .keyboardShortcut("k", modifiers: .command)
             Button("Quick Terminal") { StudioWorkspace.shared.perform(.toggleQuickTerminal) }
                 .keyboardShortcut("j", modifiers: .command)
-            Button("Environment Files…") { StudioWorkspace.shared.perform(.editEnvironment) }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
+            if Workplace.readsProjectFiles {
+                Button("Environment Files…") { StudioWorkspace.shared.perform(.editEnvironment) }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
         }
     }
 }

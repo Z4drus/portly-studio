@@ -13,6 +13,8 @@ struct ChatHistoryPopover: View {
     @State private var chats: [ClaudeChat]?
     /// Conversations some Claude Code process runs right now.
     @State private var running: Set<String> = []
+    /// Why the host could not list its conversations, in the remote variant.
+    @State private var loadFailure: RemoteFailure?
     @State private var query = ""
     @State private var highlightedID: String?
     @FocusState private var searchFocused: Bool
@@ -111,7 +113,17 @@ struct ChatHistoryPopover: View {
     @ViewBuilder
     private var content: some View {
         if chats == nil {
-            placeholder(icon: nil, title: "Reading the conversations…", detail: nil)
+            placeholder(
+                icon: nil,
+                title: Workplace.isRemote ? "Asking the host for its conversations…" : "Reading the conversations…",
+                detail: nil
+            )
+        } else if let loadFailure {
+            placeholder(
+                icon: loadFailure.hostUnreachable ? .networkOff : .warning,
+                title: loadFailure.hostUnreachable ? "The host is unreachable" : "The conversations could not be listed",
+                detail: loadFailure.message
+            )
         } else if chats?.isEmpty == true {
             placeholder(
                 icon: .chats,
@@ -208,6 +220,21 @@ struct ChatHistoryPopover: View {
     private func load() async {
         guard let root = project?.root else {
             chats = []
+            return
+        }
+        if Workplace.isRemote {
+            // The transcripts are on the host, and so is the list of what
+            // Claude Code runs right now.
+            switch await RemoteChats.list(projectRoot: root) {
+            case .success(let found):
+                loadFailure = nil
+                running = found.running
+                chats = found.chats
+            case .failure(let problem):
+                loadFailure = problem
+                chats = []
+            }
+            highlightedID = selectableChats.first?.id
             return
         }
         let found = await Task.detached(priority: .userInitiated) {

@@ -111,8 +111,22 @@ enum ClaudeTrust {
 
     private static func approve(keys: [String], file: URL, fileManager: FileManager) throws -> Int {
         let data = try Data(contentsOf: file)
-        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let patched = try? patching(data, keys: keys) else {
             throw TrustError.unreadableConfig(file)
+        }
+        guard patched.approved > 0 else { return 0 }
+        try write(Array(patched.data), to: file, fileManager: fileManager)
+        return patched.approved
+    }
+
+    struct Unpatchable: Error {}
+
+    /// The same config with every key in `keys` trusted, and how many of them
+    /// were not before. Pure: the remote variant runs it on a copy of the
+    /// host's file, then sends the result back.
+    static func patching(_ data: Data, keys: [String]) throws -> (data: Data, approved: Int) {
+        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Unpatchable()
         }
 
         // The parse only classifies each key; the edits themselves are byte
@@ -127,7 +141,7 @@ enum ClaudeTrust {
         var approved = 0
         for key in keys where !trusted.contains(key) {
             guard let patched = insertTrust(for: key, in: bytes, hasProjects: projects != nil, hasEntry: entries.contains(key)) else {
-                throw TrustError.unreadableConfig(file)
+                throw Unpatchable()
             }
             bytes = patched
             projects = projects ?? [:]
@@ -135,10 +149,7 @@ enum ClaudeTrust {
             trusted.insert(key)
             approved += 1
         }
-
-        guard approved > 0 else { return 0 }
-        try write(bytes, to: file, fileManager: fileManager)
-        return approved
+        return (Data(bytes), approved)
     }
 
     /// Adds the trust flag for one folder at the shallowest place that works, so

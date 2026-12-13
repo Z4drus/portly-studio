@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import PortlyCore
 import SwiftUI
 
 /// The two macOS grants that let agents inside Portly reach the whole Mac:
@@ -128,13 +129,13 @@ struct SystemAccessCard: View {
                     SetupStep(
                         number: 1,
                         title: status.fullDiskAccess ? "Full Disk Access granted" : "Full Disk Access",
-                        detail: "Open the list, press +, pick Portly Custom in Applications and turn it on.",
+                        detail: "Open the list, press +, pick \(PortlyVariant.current.appName) in Applications and turn it on.",
                         isComplete: status.fullDiskAccess
                     ) {
                         HStack(spacing: 6) {
                             Button("Reveal app") { SystemAccess.revealApp() }
                                 .buttonStyle(.bordered)
-                                .help("Shows Portly Custom in the Finder, ready to drag into the list")
+                                .help("Shows \(PortlyVariant.current.appName) in the Finder, ready to drag into the list")
                             Button(status.fullDiskAccess ? "Granted" : "Open Settings") {
                                 SystemAccess.openFullDiskAccessSettings()
                             }

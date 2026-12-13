@@ -42,14 +42,16 @@ struct ProjectWindowView: View {
                     ProjectTextSizeControl(projectID: project.id)
                 }
             }
-            if let root = project?.root, gitCenter.isRepository(root: root) {
+            if Workplace.readsProjectFiles, let root = project?.root, gitCenter.isRepository(root: root) {
                 ToolbarItem(placement: .primaryAction) {
                     GitToolbarButton(projectRoot: root)
                         .id(root)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                KeepAwakeToolbarButton()
+            if Workplace.watchesThisMac {
+                ToolbarItem(placement: .primaryAction) {
+                    KeepAwakeToolbarButton()
+                }
             }
         }
     }
@@ -178,7 +180,7 @@ private struct ProjectWindowBody: View {
     /// The env editor and the quick terminal share the top-right corner.
     @ViewBuilder
     private var cornerPanel: some View {
-        if workspace.envPanelProjectID == project.id {
+        if Workplace.readsProjectFiles, workspace.envPanelProjectID == project.id {
             EnvEditorPanel(project: project)
                 .id(project.id)
                 .padding(.top, 10)
@@ -299,7 +301,9 @@ private struct ProjectRail: View {
                 }
             }
 
-            RailIconButton(icon: .plus, help: "Add a server to \(project.name)", action: onAddServer)
+            if Workplace.supervisesServers {
+                RailIconButton(icon: .plus, help: "Add a server to \(project.name)", action: onAddServer)
+            }
 
             Spacer(minLength: 8)
 

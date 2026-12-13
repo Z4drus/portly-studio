@@ -88,8 +88,18 @@ final class ControlServer {
 
     // MARK: - Routing
 
+    /// What the remote variant answers on its loopback port: who it is, its
+    /// projects, and its window. Everything that starts, stops or inspects a
+    /// process would act on this Mac, where its projects are not.
+    static let remoteRoutes: Set<String> = [
+        "/ping", "/status", "/config", "/projects/add", "/projects/remove", "/open", "/quit", "/reconnect",
+    ]
+
     private func route(_ request: HTTPRequest) -> (Int, Data) {
         do {
+            if PortlyVariant.current.isRemote, !Self.remoteRoutes.contains(request.path) {
+                return (409, try fail("Portly Remote does not run servers or jobs on this Mac: its projects live on the host."))
+            }
             switch (request.method, request.path) {
             case ("GET", "/ping"):
                 return (200, try ok(["pong": portlyVersion]))
@@ -170,10 +180,20 @@ final class ControlServer {
 
             case ("POST", "/projects/add"):
                 let body: PortlyAPI.AddProjectRequest = try request.decode()
-                let root = NSString(string: body.root).expandingTildeInPath
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else {
-                    return (400, try fail("Directory does not exist: \(root)"))
+                let root: String
+                if PortlyVariant.current.isRemote {
+                    // A folder of the host: this Mac's disk cannot vouch for
+                    // it, and its home has no part in the path.
+                    root = body.root
+                    guard root.hasPrefix("/") else {
+                        return (400, try fail("A remote project needs an absolute path on the host: \(root)"))
+                    }
+                } else {
+                    root = NSString(string: body.root).expandingTildeInPath
+                    var isDir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else {
+                        return (400, try fail("Directory does not exist: \(root)"))
+                    }
                 }
                 if supervisor.resolveProject(body.name) != nil {
                     return (400, try fail("A project named '\(body.name)' already exists"))
@@ -358,7 +378,9 @@ final class ControlServer {
 
             case ("POST", "/open"):
                 let body: PortlyAPI.OpenRequest = try request.decode()
-                if body.destination == "resources" {
+                if PortlyVariant.current.isRemote {
+                    // Neither view exists there: only the window opens.
+                } else if body.destination == "resources" {
                     AppSelection.shared.pending = .resources
                 } else if body.destination == "ports" {
                     AppSelection.shared.pending = .ports
@@ -366,6 +388,14 @@ final class ControlServer {
                 WindowOpener.openMainWindow()
                 let destination = body.destination.map { " on \($0)" } ?? ""
                 return (200, try ok(PortlyAPI.ActionResponse(affected: [], message: "Opened Portly\(destination)")))
+
+            case ("POST", "/reconnect"):
+                guard PortlyVariant.current.isRemote else {
+                    return (409, try fail("Only Portly Remote has a host to reconnect to."))
+                }
+                // What waking this Mac does: every terminal attaches afresh.
+                DispatchQueue.main.async { RemoteHost.shared.reconnectEverything() }
+                return (200, try ok(PortlyAPI.ActionResponse(affected: [], message: "Reconnecting to the host")))
 
             case ("POST", "/quit"):
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {

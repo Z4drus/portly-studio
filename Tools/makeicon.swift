@@ -1,12 +1,27 @@
 // Renders Portly.icns from the Portly mark: three inbound lanes converging into
 // one supervised process. The same geometry is used by the website favicon and
 // the PortlyMark React component, so the app and the site share one identity.
-// Usage: swift Tools/makeicon.swift <output.icns>
+// Usage: swift Tools/makeicon.swift <output.icns> [local|remote]
+//
+// The remote variant keeps the mark and trades the blue tile for a violet one,
+// so the two apps are told apart at a glance in the Dock.
 
 import AppKit
 import Foundation
 
 let outputPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Portly.icns"
+let isRemote = CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "remote"
+
+/// Top and bottom of the tile's gradient.
+private let tileColors: [NSColor] = isRemote
+    ? [
+        NSColor(srgbRed: 0.510, green: 0.596, blue: 1.000, alpha: 1),
+        NSColor(srgbRed: 0.400, green: 0.490, blue: 0.965, alpha: 1),
+    ]
+    : [
+        NSColor(calibratedRed: 0.24, green: 0.58, blue: 1.00, alpha: 1),
+        NSColor(calibratedRed: 0.04, green: 0.32, blue: 0.84, alpha: 1),
+    ]
 let sizes = [16, 32, 64, 128, 256, 512, 1024]
 
 /// The mark is authored on a 24x24 grid, SVG-style, with y growing downwards.
@@ -20,12 +35,7 @@ private func icon(size: CGFloat) -> NSImage {
     let body = NSRect(x: 0, y: 0, width: size, height: size).insetBy(dx: inset, dy: inset)
     let radius = size * 0.2237
 
-    let gradient = NSGradient(
-        colors: [
-            NSColor(calibratedRed: 0.24, green: 0.58, blue: 1.00, alpha: 1),
-            NSColor(calibratedRed: 0.04, green: 0.32, blue: 0.84, alpha: 1),
-        ]
-    )
+    let gradient = NSGradient(colors: tileColors)
     let tile = NSBezierPath(roundedRect: body, xRadius: radius, yRadius: radius)
     gradient?.draw(in: tile, angle: -90)
 

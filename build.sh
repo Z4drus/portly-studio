@@ -6,6 +6,13 @@
 #   ./build.sh --run          build, install, and relaunch the app
 #   ./build.sh --forever      build, install, and enable launch at login
 #   ./build.sh --release      universal, ad-hoc signed ZIP for a GitHub release
+#   ./build.sh --remote       build and install Portly Remote instead (add --run to open it)
+#
+# --remote builds the second app this code can be: Portly Remote, whose projects
+# and terminals live on another machine reached over SSH. It has its own name,
+# bundle identifier, icon, settings folder (~/.config/portly-remote) and control
+# port, so it installs and runs beside Portly Custom without touching it: no CLI,
+# skill or agent rule is installed, and a running Portly Custom is left alone.
 #
 # --release carries nothing personal: it never touches the local configuration in
 # ~/.config/portly, and it signs ad-hoc instead of with a developer certificate,
@@ -15,11 +22,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="$ROOT/dist"
-APP="$DIST/Portly Custom.app"
 INSTALL=1
 RUN=0
 FOREVER=0
 RELEASE=0
+REMOTE=0
 RUNNING_SERVERS=()
 
 # `pgrep -x Portly` misses the app whenever the caller runs with a restricted
@@ -27,11 +34,14 @@ RUNNING_SERVERS=()
 # is exactly the failure that detection is there to prevent. The control port is
 # the reliable signal: only a running Portly listens on it.
 portly_pid() {
-  lsof -nP -iTCP:7737 -sTCP:LISTEN -t 2>/dev/null | head -1
+  lsof -nP -iTCP:"$CONTROL_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1
 }
 
+# Each variant has an executable name of its own, so looking for one never
+# finds the other: building Portly Remote must not quit a running Portly Custom,
+# and the other way round.
 portly_is_running() {
-  pgrep -x Portly >/dev/null 2>&1 || [ -n "$(portly_pid)" ]
+  pgrep -x "$EXECUTABLE" >/dev/null 2>&1 || [ -n "$(portly_pid)" ]
 }
 
 # `trash` is a personal convenience, not a dependency: anyone who clones the
@@ -51,9 +61,29 @@ for arg in "$@"; do
     --run) RUN=1 ;;
     --forever) FOREVER=1 ;;
     --release) RELEASE=1; INSTALL=0 ;;
+    --remote) REMOTE=1 ;;
     *) echo "Unknown flag: $arg" >&2; exit 1 ;;
   esac
 done
+
+if [ "$REMOTE" -eq 1 ]; then
+  if [ "$RELEASE" -eq 1 ] || [ "$FOREVER" -eq 1 ]; then
+    echo "--remote does not combine with --release or --forever" >&2
+    exit 1
+  fi
+  APP_NAME="Portly Remote"
+  BUNDLE_ID="dev.portly.remote"
+  EXECUTABLE="PortlyRemote"
+  VARIANT="remote"
+  CONTROL_PORT=7747
+else
+  APP_NAME="Portly Custom"
+  BUNDLE_ID="dev.portly.app"
+  EXECUTABLE="Portly"
+  VARIANT="local"
+  CONTROL_PORT=7737
+fi
+APP="$DIST/$APP_NAME.app"
 
 echo "==> Building (release)"
 cd "$ROOT"
@@ -84,13 +114,13 @@ fi
 
 VERSION="$(grep -o '"[0-9][^"]*"' "$ROOT/Sources/PortlyCore/Version.swift" | tr -d '"')"
 
-echo "==> Assembling Portly Custom.app"
+echo "==> Assembling $APP_NAME.app"
 discard "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 
 if [ "$RELEASE" -eq 1 ]; then
-  lipo -create "$ARM64_BIN_DIR/PortlyApp" "$X86_64_BIN_DIR/PortlyApp" -output "$APP/Contents/MacOS/Portly"
-  ARCHITECTURES="$(lipo -archs "$APP/Contents/MacOS/Portly")"
+  lipo -create "$ARM64_BIN_DIR/PortlyApp" "$X86_64_BIN_DIR/PortlyApp" -output "$APP/Contents/MacOS/$EXECUTABLE"
+  ARCHITECTURES="$(lipo -archs "$APP/Contents/MacOS/$EXECUTABLE")"
   case " $ARCHITECTURES " in
     *" arm64 "*) ;;
     *) echo "Universal build is missing arm64: $ARCHITECTURES" >&2; exit 1 ;;
@@ -101,7 +131,7 @@ if [ "$RELEASE" -eq 1 ]; then
   esac
   echo "    architectures: $ARCHITECTURES"
 else
-  cp "$BIN_DIR/PortlyApp" "$APP/Contents/MacOS/Portly"
+  cp "$BIN_DIR/PortlyApp" "$APP/Contents/MacOS/$EXECUTABLE"
 fi
 
 # SwiftPM resource bundles: the app's glyphs, and SwiftTerm's shaders.
@@ -135,13 +165,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Portly Custom</string>
+	<string>${APP_NAME}</string>
 	<key>CFBundleDisplayName</key>
-	<string>Portly Custom</string>
+	<string>${APP_NAME}</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.portly.app</string>
+	<string>${BUNDLE_ID}</string>
 	<key>CFBundleExecutable</key>
-	<string>Portly</string>
+	<string>${EXECUTABLE}</string>
+	<key>PortlyVariant</key>
+	<string>${VARIANT}</string>
 	<key>CFBundleIconFile</key>
 	<string>Portly</string>
 	<key>CFBundlePackageType</key>
@@ -202,7 +234,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 echo "==> Icon"
-if swift "$ROOT/Tools/makeicon.swift" "$APP/Contents/Resources/Portly.icns" >/dev/null 2>&1; then
+if swift "$ROOT/Tools/makeicon.swift" "$APP/Contents/Resources/Portly.icns" "$VARIANT" >/dev/null 2>&1; then
   echo "    generated"
 else
   echo "    skipped (icon generation failed, using the default)"
@@ -233,6 +265,34 @@ else
     echo "==> Signing (ad-hoc)"
     codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "    ad-hoc signing failed, continuing"
   fi
+fi
+
+if [ "$INSTALL" -eq 1 ] && [ "$REMOTE" -eq 1 ]; then
+  # Portly Remote is only an app: it supervises nothing on this Mac, so there
+  # is no CLI, skill or agent rule to install, and nothing of Portly Custom's
+  # is read, quit or replaced. Its terminals run on the host and survive this.
+  echo "==> Installing"
+  if portly_is_running; then
+    echo "    quitting the running $APP_NAME (its terminals keep running on the host)"
+    osascript -e "quit app \"$APP_NAME\"" >/dev/null 2>&1 || true
+    for _ in {1..40}; do
+      portly_is_running || break
+      sleep 0.25
+    done
+    if portly_is_running; then
+      echo "    $APP_NAME did not quit; close its open sheet and run the installer again" >&2
+      exit 1
+    fi
+  fi
+  discard "/Applications/$APP_NAME.app"
+  cp -R "$APP" "/Applications/$APP_NAME.app"
+  echo "    /Applications/$APP_NAME.app"
+  if [ "$RUN" -eq 1 ]; then
+    echo "==> Launching"
+    open "/Applications/$APP_NAME.app"
+  fi
+  echo "Done."
+  exit 0
 fi
 
 if [ "$INSTALL" -eq 1 ]; then

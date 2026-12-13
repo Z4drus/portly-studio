@@ -1,4 +1,5 @@
 import Foundation
+import PortlyCore
 import Security
 
 /// Where the Talvo link is remembered on this Mac: the server address in the
@@ -6,7 +7,11 @@ import Security
 /// repository or in `config.json`, so a public build ships with no link at all.
 enum TalvoCredentials {
     static let serverKey = "talvoServerURL"
-    private static let service = "dev.portly.talvo"
+    /// Each app keeps an item of its own: reading the other's would make the
+    /// keychain ask for permission at every launch.
+    private static var service: String {
+        PortlyVariant.current.isRemote ? "dev.portly.remote.talvo" : "dev.portly.talvo"
+    }
     private static let account = "device-token"
 
     static var serverURL: URL? {

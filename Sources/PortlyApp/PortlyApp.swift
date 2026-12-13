@@ -10,7 +10,7 @@ struct PortlyApp: App {
     @AppStorage(PortlyPreferences.showInDockKey) private var showInDock = true
 
     var body: some Scene {
-        Window("Portly Custom", id: WindowOpener.mainWindowID) {
+        Window(PortlyVariant.current.appName, id: WindowOpener.mainWindowID) {
             MainView()
                 .environmentObject(supervisor)
                 .frame(minWidth: 900, minHeight: 560)
@@ -76,7 +76,7 @@ private struct MenuBarLabel: View {
             }
 
             if showName {
-                Text("Portly")
+                Text(PortlyVariant.current.isRemote ? "Portly Remote" : "Portly")
             }
 
             if supervisor.hasProblem {
@@ -108,9 +108,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The last run's sessions are put away before any window shows one;
         // the main window asks again in case it appeared first.
         StudioWorkspace.shared.prepareSessionsAtLaunch(projects: Supervisor.shared.projects)
-        // The AI usage rings: the notch on the screen edge and the sidebar
-        // section read from the same store.
-        UsageCenter.shared.start()
+        if PortlyVariant.current.isRemote {
+            // The remote variant watches its host, not this Mac: the usage
+            // rings and the notch stay with the local app, so the two never
+            // draw the same readings twice on one screen.
+            RemoteHost.shared.start()
+        } else {
+            // The AI usage rings: the notch on the screen edge and the sidebar
+            // section read from the same store.
+            UsageCenter.shared.start()
+        }
         // Talvo, when a device token was saved on this Mac.
         TalvoCenter.shared.start()
         // The Things panel: to-dos, and the agents' work hanging under them.
@@ -120,7 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // The app is the supervisor: quitting takes every server down with it.
-        UsageCenter.shared.stop()
+        RemoteHost.shared.stop()
+        if !PortlyVariant.current.isRemote { UsageCenter.shared.stop() }
         ThingsCenter.shared.stop()
         KeepAwake.shared.shutdown()
         StudioWorkspace.shared.terminateEverything()

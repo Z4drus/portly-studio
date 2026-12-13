@@ -226,7 +226,9 @@ private struct SessionToolbar: ToolbarContent {
             // Splitting and zooming live in each terminal's own header.
             ChatsToolbarButton(sessionID: sessionID)
             SessionMoreMenu(sessionID: sessionID)
-            EnvironmentToolbarButton(sessionID: sessionID)
+            if Workplace.readsProjectFiles {
+                EnvironmentToolbarButton(sessionID: sessionID)
+            }
 
             Button {
                 StudioWorkspace.shared.toggleQuickTerminal()
@@ -364,7 +366,10 @@ private struct PaneView: View {
                     )
                     .transition(AgentLaunchOverlay.transition)
                 }
-                if !runtime.isRunning {
+                if case .lost = runtime.remoteLink {
+                    RemoteLinkOverlay(runtime: runtime)
+                        .transition(.opacity)
+                } else if !runtime.isRunning {
                     exitedOverlay
                         .transition(.opacity)
                 }
@@ -379,6 +384,7 @@ private struct PaneView: View {
         }
         .animation(Motion.state, value: isFocused)
         .animation(Motion.paneSwap, value: runtime.isRunning)
+        .animation(Motion.paneSwap, value: runtime.remoteLink)
         .animation(AgentLaunchOverlay.lift, value: runtime.isLaunching)
         .animation(Motion.state, value: workspace.activity(for: pane.id))
         .onHover { hovering = $0 }
@@ -429,8 +435,12 @@ private struct PaneView: View {
 
             Spacer(minLength: 6)
 
-            if !runtime.isRunning {
-                Text("exited")
+            if case .lost = runtime.remoteLink {
+                Text("offline")
+                    .font(PortlyTypography.label)
+                    .foregroundStyle(.orange)
+            } else if !runtime.isRunning {
+                Text(runtime.remote == nil ? "exited" : "ended")
                     .font(PortlyTypography.label)
                     .foregroundStyle(.orange)
             }
@@ -501,11 +511,13 @@ private struct PaneView: View {
         VStack(spacing: 10) {
             NucleoIconView(.power, size: 26)
                 .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.5))
-            Text(runtime.exitCode.map { "Shell exited with code \($0)" } ?? "Shell exited")
+            Text(runtime.remote != nil
+                ? "This terminal ended on the host"
+                : runtime.exitCode.map { "Shell exited with code \($0)" } ?? "Shell exited")
                 .font(PortlyTypography.body)
                 .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.75))
             HStack(spacing: 8) {
-                Button("New Shell") { runtime.restart() }
+                Button(runtime.remote != nil ? "New Terminal" : "New Shell") { runtime.restart() }
                     .buttonStyle(.borderedProminent)
                 Button("Close") {
                     workspace.closePane(sessionID: session.id, paneID: pane.id)

@@ -19,6 +19,7 @@ struct MainView: View {
     @ObservedObject private var appSelection = AppSelection.shared
     @ObservedObject private var workspace = StudioWorkspace.shared
     @ObservedObject private var gitCenter = GitCenter.shared
+    @ObservedObject private var remoteHost = RemoteHost.shared
     @ObservedObject private var talvoPresence = TalvoCenter.shared.presence
     @ObservedObject private var thingsChrome = ThingsCenter.shared.chrome
     @StateObject private var agentSetup = AgentSetup()
@@ -52,14 +53,20 @@ struct MainView: View {
             detail
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
-                        if !agentOnboardingDismissed {
-                            AgentOnboardingCard(setup: agentSetup) {
-                                agentOnboardingDismissed = true
+                        if Workplace.isRemote {
+                            // The agents and their tools are on the host:
+                            // all this Mac needs is to know which one.
+                            if !remoteHost.isConfigured { RemoteSetupCard() }
+                        } else {
+                            if !agentOnboardingDismissed {
+                                AgentOnboardingCard(setup: agentSetup) {
+                                    agentOnboardingDismissed = true
+                                }
                             }
-                        }
-                        if !systemAccessDismissed, !systemAccess.isComplete {
-                            SystemAccessCard(status: systemAccess) {
-                                systemAccessDismissed = true
+                            if !systemAccessDismissed, !systemAccess.isComplete {
+                                SystemAccessCard(status: systemAccess) {
+                                    systemAccessDismissed = true
+                                }
                             }
                         }
                     }
@@ -80,7 +87,8 @@ struct MainView: View {
                 .animation(Motion.banner, value: workspace.talvoPanelProjectID)
                 .overlay(alignment: .topTrailing) {
                     // A project in its own window keeps its panels there.
-                    if let projectID = workspace.envPanelProjectID,
+                    if Workplace.readsProjectFiles,
+                       let projectID = workspace.envPanelProjectID,
                        !workspace.isDetached(projectID),
                        let project = storedProject(projectID) {
                         EnvEditorPanel(project: project)
@@ -118,14 +126,16 @@ struct MainView: View {
             }
             // The Git readout belongs to the project on screen, whatever the
             // screen: its servers, a coding session, or the project itself.
-            if let root = currentProject?.root, gitCenter.isRepository(root: root) {
+            if Workplace.readsProjectFiles, let root = currentProject?.root, gitCenter.isRepository(root: root) {
                 ToolbarItem(placement: .primaryAction) {
                     GitToolbarButton(projectRoot: root)
                         .id(root)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                KeepAwakeToolbarButton()
+            if Workplace.watchesThisMac {
+                ToolbarItem(placement: .primaryAction) {
+                    KeepAwakeToolbarButton()
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 ThingsToolbarButton()
@@ -505,30 +515,40 @@ struct MainView: View {
 
     private var sidebarActions: some View {
         VStack(spacing: 6) {
-            UsageSidebarSection()
+            if Workplace.watchesThisMac {
+                UsageSidebarSection()
+            } else {
+                RemoteHostStatusRow()
+            }
 
             sidebarDestinationButton(
                 title: "Terminal",
                 icon: .terminalSquare,
                 selection: .terminal,
-                hint: "A free terminal with tabs, starting at your home folder, for anything that is not a project's business",
+                hint: Workplace.isRemote
+                    ? "A free terminal with tabs on the host, starting at its home folder, for anything that is not a project's business"
+                    : "A free terminal with tabs, starting at your home folder, for anything that is not a project's business",
                 count: workspace.terminalTabs.count,
                 isBusy: workspace.isTerminalWorkspaceWorking
             )
 
-            sidebarDestinationButton(
-                title: "Resources",
-                icon: .chartLine,
-                selection: .resources,
-                hint: "Shows live memory, smart diagnostics, safe fixes, and heavy processes inside or outside Portly"
-            )
+            // Memory and ports are this Mac's: they would say nothing of
+            // the host the remote variant works on.
+            if Workplace.watchesThisMac {
+                sidebarDestinationButton(
+                    title: "Resources",
+                    icon: .chartLine,
+                    selection: .resources,
+                    hint: "Shows live memory, smart diagnostics, safe fixes, and heavy processes inside or outside Portly"
+                )
 
-            sidebarDestinationButton(
-                title: "View Ports",
-                icon: .network,
-                selection: .ports,
-                hint: "Shows every listening TCP port on this Mac"
-            )
+                sidebarDestinationButton(
+                    title: "View Ports",
+                    icon: .network,
+                    selection: .ports,
+                    hint: "Shows every listening TCP port on this Mac"
+                )
+            }
 
             Button {
                 addingProject = true
@@ -538,6 +558,8 @@ struct MainView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .disabled(Workplace.isRemote && !remoteHost.isConfigured)
+            .help(Workplace.isRemote ? "Add a folder of the host as a project" : "Add a folder as a project")
             .accessibilityLabel("Add project")
 
         }
@@ -598,9 +620,11 @@ struct MainView: View {
         Button("Open in Separate Window") { openInWindow(project) }
         Divider()
         Button("New Coding Session") { startSession(in: project) }
-        Button("Environment Files…") {
-            selection = .project(project.id)
-            workspace.toggleEnvPanel(projectID: project.id)
+        if Workplace.readsProjectFiles {
+            Button("Environment Files…") {
+                selection = .project(project.id)
+                workspace.toggleEnvPanel(projectID: project.id)
+            }
         }
         Button("Quick Terminal") {
             selection = .project(project.id)
@@ -610,18 +634,22 @@ struct MainView: View {
             workspace.quickTerminalProjectID = project.id
         }
         Divider()
-        Button("Start All") { supervisor.startProject(project.id) }
-        Button("Stop All") { supervisor.stopProject(project.id) }
-        if project.servers.contains(where: { supervisor.runtime(for: $0.id)?.url != nil }) {
-            Button("Open in Browser") { openProject(project) }
-        }
-        Divider()
-        Button("Add Server…") {
-            editingServer = EditingServer(projectID: project.id, projectName: project.name, projectRoot: project.root, server: nil)
+        if Workplace.supervisesServers {
+            Button("Start All") { supervisor.startProject(project.id) }
+            Button("Stop All") { supervisor.stopProject(project.id) }
+            if project.servers.contains(where: { supervisor.runtime(for: $0.id)?.url != nil }) {
+                Button("Open in Browser") { openProject(project) }
+            }
+            Divider()
+            Button("Add Server…") {
+                editingServer = EditingServer(projectID: project.id, projectName: project.name, projectRoot: project.root, server: nil)
+            }
         }
         Button("Edit Project…") { editingProject = project }
-        Button("Reveal in Finder") {
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: NSString(string: project.root).expandingTildeInPath)
+        if Workplace.readsProjectFiles {
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: NSString(string: project.root).expandingTildeInPath)
+            }
         }
         Divider()
         let visible = listedProjects.map(\.id)
@@ -710,8 +738,8 @@ struct MainView: View {
             if let id = parts.last, let project = supervisor.project(containing: id), !workspace.isArchived(project.id) {
                 selection = .server(id)
             }
-        case "resources": selection = .resources
-        case "ports": selection = .ports
+        case "resources": if Workplace.watchesThisMac { selection = .resources }
+        case "ports": if Workplace.watchesThisMac { selection = .ports }
         case "terminal": selection = .terminal
         default: break
         }
@@ -849,8 +877,10 @@ struct MainView: View {
             }
         case nil:
             emptyDetail(supervisor.projects.isEmpty
-                ? "Add a project to get started."
-                : "Select a server, or open a coding session on a project.")
+                ? (Workplace.isRemote ? "Add a project from the host to get started." : "Add a project to get started.")
+                : (Workplace.isRemote
+                    ? "Open a coding session on a project."
+                    : "Select a server, or open a coding session on a project."))
         }
     }
 
@@ -1224,7 +1254,10 @@ private struct SessionRow: View {
                         .lineLimit(1)
                         .help("Double-click to rename")
                 }
-                Text(workspace.hasStarted(session) ? subtitle(focusedTitle: focused?.title) : "Starts when opened")
+                Text(workspace.hasStarted(session)
+                    ? subtitle(focusedTitle: focused?.title)
+                    // Not attached in this run, yet still going on its host.
+                    : Workplace.isRemote && workspace.isLive(session) ? "Running on the host" : "Starts when opened")
                     .font(PortlyTypography.metadata)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1316,10 +1349,18 @@ private struct ProjectDetail: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(project.name)
                         .font(PortlyTypography.title)
-                    Text(NSString(string: project.root).abbreviatingWithTildeInPath)
-                        .font(PortlyTypography.metadata)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        if Workplace.isRemote {
+                            NucleoIconView(.server, size: 10)
+                                .foregroundStyle(RemoteTint.color)
+                                .help("A folder on \(RemoteHost.shared.alias)")
+                                .accessibilityLabel("On the host")
+                        }
+                        Text(Workplace.isRemote ? project.root : NSString(string: project.root).abbreviatingWithTildeInPath)
+                            .font(PortlyTypography.metadata)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
                 Spacer()
                 Button(action: onNewSession) {
@@ -1335,8 +1376,8 @@ private struct ProjectDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     sessionsSection
-                    serversSection
-                    environmentSection
+                    if Workplace.supervisesServers { serversSection }
+                    if Workplace.readsProjectFiles { environmentSection }
                     dropSection
                 }
                 .padding(16)
@@ -1344,30 +1385,34 @@ private struct ProjectDetail: View {
         }
         .toolbar {
             ToolbarItemGroup {
-                Button {
-                    supervisor.startProject(project.id)
-                } label: {
-                    NucleoLabel("Start All", icon: .play)
-                }
-                .help("Start every server in this project")
+                if Workplace.supervisesServers {
+                    Button {
+                        supervisor.startProject(project.id)
+                    } label: {
+                        NucleoLabel("Start All", icon: .play)
+                    }
+                    .help("Start every server in this project")
 
-                Button {
-                    supervisor.stopProject(project.id)
-                } label: {
-                    NucleoLabel("Stop All", icon: .stop)
-                }
-                .help("Stop every server in this project")
+                    Button {
+                        supervisor.stopProject(project.id)
+                    } label: {
+                        NucleoLabel("Stop All", icon: .stop)
+                    }
+                    .help("Stop every server in this project")
 
-                Button(action: onAddServer) {
-                    NucleoLabel("Add Server", icon: .plus)
+                    Button(action: onAddServer) {
+                        NucleoLabel("Add Server", icon: .plus)
+                    }
                 }
 
-                Button {
-                    workspace.toggleEnvPanel(projectID: project.id)
-                } label: {
-                    NucleoLabel("Environment", icon: .key)
+                if Workplace.readsProjectFiles {
+                    Button {
+                        workspace.toggleEnvPanel(projectID: project.id)
+                    } label: {
+                        NucleoLabel("Environment", icon: .key)
+                    }
+                    .help("Edit the project's .env files (⇧⌘E)")
                 }
-                .help("Edit the project's .env files (⇧⌘E)")
 
                 Button {
                     workspace.toggleQuickTerminal()
@@ -1387,6 +1432,9 @@ private struct ProjectDetail: View {
     }
 
     private func refreshEnv() {
+        // The project's files are on the host: nothing of that name on this
+        // Mac's disk may be shown as if it were the project's.
+        guard Workplace.readsProjectFiles else { return }
         envFiles = EnvFile.scan(root: project.root)
     }
 
@@ -1561,7 +1609,9 @@ private struct ProjectDetail: View {
                         .foregroundStyle(.secondary)
                     Text("Drop images, videos or any file anywhere on this screen")
                         .font(PortlyTypography.body)
-                    Text("They are copied to the project root, then you can hand the list to the agent.")
+                    Text(Workplace.isRemote
+                        ? "They are sent to the project root on the host, then you can hand the list to the agent."
+                        : "They are copied to the project root, then you can hand the list to the agent.")
                         .font(PortlyTypography.metadata)
                         .foregroundStyle(.secondary)
                 }

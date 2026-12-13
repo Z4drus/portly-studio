@@ -95,6 +95,25 @@ struct StudioSettingsView: View {
                 shortcutRow("Free terminal: jump to a tab", "⌘1 … ⌘9")
             }
 
+            if Workplace.isRemote {
+                Section("Relaunch") {
+                    Text("Sessions stay as you left them. Their terminals keep running on the host while Portly Remote is closed, and each one is attached again when you open it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Workspace trust") {
+                    Toggle("Pre-approve new projects in Claude Code on the host", isOn: Binding(
+                        get: { workspace.config.trustNewProjectsInClaudeCode },
+                        set: { value in workspace.updateSettings { $0.trustNewProjectsInClaudeCode = value } }
+                    ))
+                    Text("Claude Code asks \"Is this a project you created or one you trust?\" the first time it runs in a folder. When you add a project, Portly Remote answers it in the host's own Claude Code config, so the first session opens straight on a prompt and keeps the conversation it was given.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !Workplace.isRemote {
             Section("Relaunch") {
                 Toggle("Bring every session back at launch", isOn: Binding(
                     get: { workspace.config.restoreSessionsAtLaunch },
@@ -128,6 +147,7 @@ struct StudioSettingsView: View {
                     : "Claude Code has no config on this Mac yet. Run it once, then come back: Portly only extends a config that already exists.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
             }
 
             Section("Storage") {

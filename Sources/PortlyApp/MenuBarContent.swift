@@ -18,7 +18,7 @@ struct MenuBarContent: View {
 
             Divider()
 
-            MenuBarUsageRows()
+            if Workplace.watchesThisMac { MenuBarUsageRows() }
 
             if supervisor.projects.isEmpty {
                 emptyState
@@ -142,11 +142,13 @@ struct MenuBarContent: View {
             }
             .buttonStyle(.borderless)
 
-            Button("Ports") {
-                AppSelection.shared.pending = .ports
-                WindowOpener.openMainWindow()
+            if Workplace.watchesThisMac {
+                Button("Ports") {
+                    AppSelection.shared.pending = .ports
+                    WindowOpener.openMainWindow()
+                }
+                .buttonStyle(.borderless)
             }
-            .buttonStyle(.borderless)
 
             Button("Settings…") {
                 NSApp.activate(ignoringOtherApps: true)
@@ -158,11 +160,13 @@ struct MenuBarContent: View {
 
             Spacer()
 
-            Button("Stop All") {
-                supervisor.stopAll()
+            if Workplace.supervisesServers {
+                Button("Stop All") {
+                    supervisor.stopAll()
+                }
+                .buttonStyle(.borderless)
+                .disabled(supervisor.runningCount == 0)
             }
-            .buttonStyle(.borderless)
-            .disabled(supervisor.runningCount == 0)
 
             Button("Quit") {
                 NSApplication.shared.terminate(nil)

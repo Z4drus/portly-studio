@@ -463,7 +463,9 @@ final class Supervisor: ObservableObject {
             name: name,
             icon: icon ?? Project.defaultIcon,
             color: color ?? Supervisor.nextColor(excluding: store.config.projects.map(\.color)),
-            root: NSString(string: root).expandingTildeInPath,
+            // A remote project's folder is a path on the host: this Mac's
+            // home has no business in it.
+            root: PortlyVariant.current.isRemote ? root : NSString(string: root).expandingTildeInPath,
             memoryLimitMode: memoryLimitMode,
             memoryLimitBytes: memoryLimitBytes
         )
@@ -482,6 +484,16 @@ final class Supervisor: ObservableObject {
     /// safety check. Never fatal: the project exists either way.
     private func approveInClaudeCode(_ root: String) {
         guard StudioWorkspace.shared.config.trustNewProjectsInClaudeCode else { return }
+        // Claude Code's own configuration lives where it runs: for a remote
+        // project, that is the host's.
+        if PortlyVariant.current.isRemote {
+            Task {
+                if case .failed(let reason) = await RemoteTrust.approve(root: root) {
+                    NSLog("[portly] could not pre-approve \(root) in Claude Code on the host: \(reason)")
+                }
+            }
+            return
+        }
         do {
             _ = try ClaudeTrust.approve(root: root)
         } catch {

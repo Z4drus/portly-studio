@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import PortlyCore
 import SwiftTerm
@@ -94,12 +95,21 @@ final class StudioWorkspace: ObservableObject {
 
     private var keyMonitor: Any?
     private var activityTicker: Timer?
+    private var hostObservation: AnyCancellable?
 
     private init(store: StudioStore = StudioStore()) {
         self.store = store
         config = store.config
         installKeyMonitor()
         startActivityTicker()
+        if PortlyVariant.current.isRemote {
+            // What the host says of its terminals feeds the sidebar's
+            // "live" and "working" marks for sessions not attached here.
+            hostObservation = RemoteHost.shared.$sessions
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.bump() }
+        }
     }
 
     // MARK: - Project activity
@@ -156,6 +166,9 @@ final class StudioWorkspace: ObservableObject {
     /// session's creation when it never had one. One short tail read per agent
     /// pane, which also catches work done while Portly was closed.
     private func lastExchanges(projects: [Project]) -> [String: Date] {
+        // The transcripts are on the host: the dates Portly recorded itself
+        // are all the remote variant goes by.
+        guard !PortlyVariant.current.isRemote else { return [:] }
         var latest: [String: Date] = [:]
         for session in config.sessions {
             guard let project = projects.first(where: { $0.id == session.projectID }) else { continue }
@@ -402,8 +415,20 @@ final class StudioWorkspace: ObservableObject {
     }
 
     func activity(for paneID: String) -> PaneActivity {
-        paneActivity[paneID] ?? .idle
+        if let known = paneActivity[paneID], known != .idle { return known }
+        // A remote terminal not attached in this run still works on its
+        // host: the host's own account of its last output stands in.
+        if PortlyVariant.current.isRemote, paneRuntimes[paneID]?.isRunning != true,
+           let info = RemoteHost.shared.sessions[RemotePane.sessionName(for: paneID)],
+           info.idleSeconds < Self.remoteWorkingWindow {
+            return .working
+        }
+        return paneActivity[paneID] ?? .idle
     }
+
+    /// How recent a host terminal's last output must be, when the host was
+    /// last asked, for it to count as working.
+    static let remoteWorkingWindow: TimeInterval = 5
 
     /// Working beats finished beats idle, across the session's panes.
     func activity(for session: TerminalSession) -> PaneActivity {
@@ -469,7 +494,7 @@ final class StudioWorkspace: ObservableObject {
     }
 
     func closeTerminalTab(_ id: String) {
-        tabRuntimes.removeValue(forKey: id)?.terminate()
+        endTerminal(id, runtime: tabRuntimes.removeValue(forKey: id))
         let result = TerminalTabs.removing(id, from: config.terminalTabs, active: config.activeTerminalTabID)
         mutate {
             $0.terminalTabs = result.tabs
@@ -482,7 +507,7 @@ final class StudioWorkspace: ObservableObject {
 
     func closeOtherTerminalTabs(_ id: String) {
         for tab in config.terminalTabs where tab.id != id {
-            tabRuntimes.removeValue(forKey: tab.id)?.terminate()
+            endTerminal(tab.id, runtime: tabRuntimes.removeValue(forKey: tab.id))
         }
         mutate {
             $0.terminalTabs = $0.terminalTabs.filter { $0.id == id }
@@ -527,7 +552,11 @@ final class StudioWorkspace: ObservableObject {
     func terminalTabRuntime(for tab: TerminalTab) -> TerminalPaneRuntime {
         if let existing = tabRuntimes[tab.id] { return existing }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let directory = tab.lastDirectory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? home
+        let remote = remoteTarget(for: tab.id, launch: nil)
+        // On the host an empty folder means its home, which only it knows.
+        let directory = remote != nil
+            ? ""
+            : tab.lastDirectory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? home
         let runtime = TerminalPaneRuntime(
             id: tab.id,
             projectID: Self.terminalWorkspaceProjectID,
@@ -535,7 +564,8 @@ final class StudioWorkspace: ObservableObject {
             kind: .shell,
             launchCommand: nil,
             initialTitle: "Terminal",
-            fontSize: CGFloat(terminalFontSize)
+            fontSize: CGFloat(terminalFontSize),
+            remote: remote
         )
         runtime.onCloseShortcut = { [weak self] runtime in
             self?.closeTerminalTab(runtime.id)
@@ -591,6 +621,15 @@ final class StudioWorkspace: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "collapsedProjects")
 
         let listed = sidebarProjects(projects).map(\.id)
+        if PortlyVariant.current.isRemote {
+            // The host kept every terminal running while the app was closed:
+            // the sessions stay as they were, and each one attaches again
+            // when it is shown. A project that has none gets its first.
+            let covered = Set(config.sessions.map(\.projectID))
+            let fresh = listed.filter { !covered.contains($0) }.map { makeSession(projectID: $0, name: "Session 1") }
+            if !fresh.isEmpty { mutate { $0.sessions += fresh } }
+            return
+        }
         let respawning: [TerminalSession]
         if config.restoreSessionsAtLaunch {
             let shown = Set(listed)
@@ -731,7 +770,7 @@ final class StudioWorkspace: ObservableObject {
     func removeSession(_ id: String) {
         guard let session = session(id) else { return }
         for pane in session.panes {
-            paneRuntimes.removeValue(forKey: pane.id)?.terminate()
+            endTerminal(pane.id, runtime: paneRuntimes.removeValue(forKey: pane.id))
         }
         mutate { $0.sessions.removeAll { $0.id == id } }
         if activeSessionID == id { activeSessionID = nil }
@@ -741,7 +780,7 @@ final class StudioWorkspace: ObservableObject {
         for session in sessions(for: projectID) {
             removeSession(session.id)
         }
-        quickRuntimes.removeValue(forKey: projectID)?.terminate()
+        endTerminal("quick_" + projectID, runtime: quickRuntimes.removeValue(forKey: projectID))
         if talvoPanelProjectID == projectID { talvoPanelProjectID = nil }
         if quickTerminalProjectID == projectID { quickTerminalProjectID = nil }
         mutate {
@@ -809,9 +848,13 @@ final class StudioWorkspace: ObservableObject {
         // runs restarts on it now.
         guard let runtime = paneRuntimes[target.id],
               let pane = self.session(sessionID)?.layout.pane(target.id) else { return }
-        let root = project(for: session).map { NSString(string: $0.root).expandingTildeInPath }
-            ?? FileManager.default.homeDirectoryForCurrentUser.path
-        runtime.reset(launchCommand: effectiveLaunchCommand(for: pane, projectRoot: root))
+        if PortlyVariant.current.isRemote {
+            runtime.reset(remoteLaunch: remoteLaunch(for: pane))
+        } else {
+            let root = project(for: session).map { NSString(string: $0.root).expandingTildeInPath }
+                ?? FileManager.default.homeDirectoryForCurrentUser.path
+            runtime.reset(launchCommand: effectiveLaunchCommand(for: pane, projectRoot: root))
+        }
         DispatchQueue.main.async { runtime.focus() }
     }
 
@@ -915,7 +958,7 @@ final class StudioWorkspace: ObservableObject {
 
     func closePane(sessionID: String, paneID: String) {
         guard var session = session(sessionID) else { return }
-        paneRuntimes.removeValue(forKey: paneID)?.terminate()
+        endTerminal(paneID, runtime: paneRuntimes.removeValue(forKey: paneID))
         guard let layout = session.layout.removing(paneID) else {
             removeSession(sessionID)
             if let project = Supervisor.shared.projects.first(where: { $0.id == session.projectID }) {
@@ -1051,6 +1094,38 @@ final class StudioWorkspace: ObservableObject {
         )
     }
 
+    // MARK: - Remote terminals
+
+    /// Where the terminal `id` lives on the host; nil in the local app.
+    private func remoteTarget(for id: String, launch: RemoteLaunch?) -> RemoteTerminalTarget? {
+        guard PortlyVariant.current.isRemote else { return nil }
+        return RemoteTerminalTarget(
+            alias: RemoteHost.shared.alias,
+            sessionName: RemotePane.sessionName(for: id),
+            launch: launch
+        )
+    }
+
+    /// What a new session of the pane starts with on the host. Whether the
+    /// conversation is opened or resumed is the host's call: it has the
+    /// transcripts.
+    private func remoteLaunch(for pane: TerminalPaneConfig) -> RemoteLaunch? {
+        guard let command = pane.launchCommand, !command.isEmpty else { return nil }
+        let resumable = command.hasPrefix("claude") ? pane.agentSessionID : nil
+        return RemoteLaunch(command: command, conversationID: resumable)
+    }
+
+    /// Close a terminal for good. A remote one may never have been attached
+    /// in this run (no runtime) and still be running on the host: it is
+    /// ended there by name.
+    private func endTerminal(_ id: String, runtime: TerminalPaneRuntime?) {
+        if let runtime {
+            runtime.terminate()
+        } else if PortlyVariant.current.isRemote {
+            RemoteHost.shared.endSession(named: RemotePane.sessionName(for: id))
+        }
+    }
+
     /// Start over in one pane: a fresh shell, and a fresh conversation id.
     func resetPane(sessionID: String, paneID: String) {
         guard let session = session(sessionID), var pane = session.layout.pane(paneID) else { return }
@@ -1060,6 +1135,10 @@ final class StudioWorkspace: ObservableObject {
             update(sessionID) {
                 $0.layout = $0.layout.updatingPane(paneID) { $0.agentSessionID = newID }
             }
+        }
+        if PortlyVariant.current.isRemote {
+            paneRuntimes[paneID]?.reset(remoteLaunch: remoteLaunch(for: pane))
+            return
         }
         let root = project(for: session).map { NSString(string: $0.root).expandingTildeInPath }
             ?? FileManager.default.homeDirectoryForCurrentUser.path
@@ -1072,16 +1151,24 @@ final class StudioWorkspace: ObservableObject {
     /// The live shell for a pane, spawned on first request.
     func runtime(for pane: TerminalPaneConfig, in session: TerminalSession) -> TerminalPaneRuntime {
         if let existing = paneRuntimes[pane.id] { return existing }
-        let root = project(for: session).map { NSString(string: $0.root).expandingTildeInPath }
-            ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let remote = remoteTarget(for: pane.id, launch: remoteLaunch(for: pane))
+        let root: String
+        if remote != nil {
+            // A path on the host, absolute as the folder picker gave it.
+            root = project(for: session)?.root ?? ""
+        } else {
+            root = project(for: session).map { NSString(string: $0.root).expandingTildeInPath }
+                ?? FileManager.default.homeDirectoryForCurrentUser.path
+        }
         let runtime = TerminalPaneRuntime(
             id: pane.id,
             projectID: session.projectID,
             projectRoot: root,
             kind: pane.kind,
-            launchCommand: effectiveLaunchCommand(for: pane, projectRoot: root),
+            launchCommand: remote != nil ? pane.launchCommand : effectiveLaunchCommand(for: pane, projectRoot: root),
             initialTitle: pane.title ?? (pane.kind == .agent ? config.defaultAgent.shortName : "Shell"),
-            fontSize: CGFloat(fontSize(for: session))
+            fontSize: CGFloat(fontSize(for: session)),
+            remote: remote
         )
         let sessionID = session.id
         runtime.onFocus = { [weak self] runtime in
@@ -1115,22 +1202,29 @@ final class StudioWorkspace: ObservableObject {
         return paneRuntimes[id]
     }
 
-    /// True when any pane of the session has a live shell.
+    /// True when any pane of the session has a live shell: attached here,
+    /// or, in the remote variant, still running on the host.
     func isLive(_ session: TerminalSession) -> Bool {
-        session.panes.contains { paneRuntimes[$0.id]?.isRunning == true }
+        session.panes.contains { pane in
+            if paneRuntimes[pane.id]?.isRunning == true { return true }
+            guard PortlyVariant.current.isRemote else { return false }
+            return RemoteHost.shared.sessions[RemotePane.sessionName(for: pane.id)] != nil
+        }
     }
 
     /// One scratch shell per project, kept while the app runs.
     func quickTerminal(for project: Project) -> TerminalPaneRuntime {
         if let existing = quickRuntimes[project.id] { return existing }
+        let remote = remoteTarget(for: "quick_" + project.id, launch: nil)
         let runtime = TerminalPaneRuntime(
             id: "quick_" + project.id,
             projectID: project.id,
-            projectRoot: NSString(string: project.root).expandingTildeInPath,
+            projectRoot: remote != nil ? project.root : NSString(string: project.root).expandingTildeInPath,
             kind: .shell,
             launchCommand: nil,
             initialTitle: "Quick terminal",
-            fontSize: CGFloat(projectFontSize(project.id))
+            fontSize: CGFloat(projectFontSize(project.id)),
+            remote: remote
         )
         quickRuntimes[project.id] = runtime
         return runtime
@@ -1165,6 +1259,9 @@ final class StudioWorkspace: ObservableObject {
     }
 
     func toggleEnvPanel(projectID: String) {
+        // The editor reads and writes files on this Mac's disk; a remote
+        // project has none here.
+        guard !PortlyVariant.current.isRemote else { NSSound.beep(); return }
         if envPanelProjectID == projectID {
             envPanelProjectID = nil
         } else {
@@ -1320,12 +1417,14 @@ final class StudioWorkspace: ObservableObject {
 
     // MARK: - Lifecycle
 
-    /// Called on quit: every shell goes down with the app.
+    /// Called on quit: every shell goes down with the app. Remote terminals
+    /// are only let go of: they keep running on the host, to be found again
+    /// at the next launch.
     func terminateEverything() {
         store.saveNow()
-        for runtime in paneRuntimes.values { runtime.terminate() }
-        for runtime in quickRuntimes.values { runtime.terminate() }
-        for runtime in tabRuntimes.values { runtime.terminate() }
+        for runtime in paneRuntimes.values { runtime.detach() }
+        for runtime in quickRuntimes.values { runtime.detach() }
+        for runtime in tabRuntimes.values { runtime.detach() }
     }
 
     // MARK: - Mutation helpers

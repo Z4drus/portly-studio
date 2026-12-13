@@ -18,6 +18,7 @@ struct QuickTerminalOverlay: View {
         return VStack(spacing: 0) {
             header(runtime)
             StudioTerminalHost(runtime: runtime, inset: 10)
+                .overlay { QuickTerminalLinkOverlay(runtime: runtime) }
         }
         .frame(
             width: max(size.width, minimumSize.width),
@@ -103,5 +104,21 @@ struct QuickTerminalOverlay: View {
                     }
             )
             .accessibilityLabel("Resize quick terminal")
+    }
+}
+
+/// The quick terminal's own notice when its host stops answering. A view of
+/// its own so it observes the runtime: the overlay above only holds it.
+private struct QuickTerminalLinkOverlay: View {
+    @ObservedObject var runtime: TerminalPaneRuntime
+
+    var body: some View {
+        ZStack {
+            if case .lost = runtime.remoteLink {
+                RemoteLinkOverlay(runtime: runtime)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.paneSwap, value: runtime.remoteLink)
     }
 }

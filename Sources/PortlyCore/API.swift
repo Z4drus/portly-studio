@@ -2,7 +2,7 @@ import Foundation
 
 /// Wire format shared by the app's local HTTP server and the `portly` CLI.
 public enum PortlyAPI {
-    public static let bundleIdentifier = "dev.portly.app"
+    public static var bundleIdentifier: String { PortlyVariant.current.bundleIdentifier }
 
     public struct Envelope<T: Codable>: Codable {
         public var ok: Bool

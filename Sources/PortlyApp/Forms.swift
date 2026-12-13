@@ -15,16 +15,34 @@ struct ProjectForm: View {
     @State private var root: String = ""
     @State private var icon: String = Project.defaultIcon
     @State private var color: String = Supervisor.palette[0]
+    @State private var choosingRemoteFolder = false
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section {
                     FormTextField(title: "Name", text: $name, prompt: "My project")
-                    LabeledContent("Folder") {
-                        HStack(spacing: 8) {
-                            FormTextInput(title: "Folder", text: $root, prompt: "~/Developer/my-project", monospaced: true)
-                            Button("Choose…", action: chooseFolder)
+                    if Workplace.isRemote {
+                        // The folder is on the host: it is picked there, never
+                        // typed against this Mac's disk.
+                        LabeledContent("Folder on the host") {
+                            HStack(spacing: 8) {
+                                Text(root.isEmpty ? "None chosen" : root)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(root.isEmpty ? .tertiary : .primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                Button("Choose…") { choosingRemoteFolder = true }
+                            }
+                        }
+                    } else {
+                        LabeledContent("Folder") {
+                            HStack(spacing: 8) {
+                                FormTextInput(title: "Folder", text: $root, prompt: "~/Developer/my-project", monospaced: true)
+                                Button("Choose…", action: chooseFolder)
+                            }
                         }
                     }
                 }
@@ -60,9 +78,17 @@ struct ProjectForm: View {
             .padding(14)
         }
         .frame(width: 520)
+        .sheet(isPresented: $choosingRemoteFolder) {
+            RemoteFolderPicker(startingAt: root.isEmpty ? "" : (root as NSString).deletingLastPathComponent) { path in
+                root = path
+                if name.isEmpty { name = (path as NSString).lastPathComponent }
+            }
+        }
         .onAppear {
             guard let project else {
                 color = Supervisor.nextColor(excluding: takenColors)
+                // Adding a project on the host starts with choosing where.
+                if Workplace.isRemote { choosingRemoteFolder = true }
                 return
             }
             name = project.name

@@ -208,7 +208,9 @@ public struct PortlyConfig: Codable {
     public var autoSelectFreePort: Bool
     public var projects: [Project]
 
-    public static let defaultAPIPort = 7737
+    /// 7737 for Portly itself; the remote variant takes a port of its own so
+    /// both apps can run at once.
+    public static var defaultAPIPort: Int { PortlyVariant.current.defaultAPIPort }
 
     public init(
         version: Int = 1,

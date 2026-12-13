@@ -6,7 +6,7 @@ public enum PortlyPaths {
     public static var configDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config", isDirectory: true)
-            .appendingPathComponent("portly", isDirectory: true)
+            .appendingPathComponent(PortlyVariant.current.configDirectoryName, isDirectory: true)
     }
 
     public static var configFile: URL {

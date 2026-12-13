@@ -268,7 +268,11 @@ private struct TerminalTabButton: View {
 
     private var title: String { tab.name ?? automaticTitle }
 
-    private var hasExited: Bool { runtime.hasStarted && !runtime.isRunning }
+    /// A remote tab whose link dropped has not exited: it runs on, on its host.
+    private var hasExited: Bool {
+        if case .lost = runtime.remoteLink { return false }
+        return runtime.hasStarted && !runtime.isRunning
+    }
 
     /// What the shell says it is doing when it says something, else where it is.
     private var subtitle: String {
@@ -443,8 +447,10 @@ private struct TerminalTabButton: View {
         if hasExited {
             Button("New Shell") { runtime.restart() }
         }
-        Button("Reveal Folder in Finder") {
-            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: directory)
+        if Workplace.readsProjectFiles {
+            Button("Reveal Folder in Finder") {
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: directory)
+            }
         }
         Divider()
         Button("Close Tab") { workspace.closeTerminalTab(tab.id) }
@@ -533,11 +539,14 @@ private struct ShellExitedCard: View {
 
     var body: some View {
         ZStack {
-            if !runtime.isRunning {
+            if case .lost = runtime.remoteLink {
+                RemoteLinkOverlay(runtime: runtime).transition(.opacity)
+            } else if !runtime.isRunning {
                 card.transition(.opacity)
             }
         }
         .animation(Motion.paneSwap, value: runtime.isRunning)
+        .animation(Motion.paneSwap, value: runtime.remoteLink)
     }
 
     private var card: some View {

@@ -11,21 +11,61 @@ enum PortlyPreferences {
 
 struct SettingsView: View {
     var body: some View {
-        TabView {
+        if Workplace.isRemote {
+            RemoteSettingsTabs()
+        } else {
+            TabView {
+                GeneralSettingsView()
+                    .tabItem { NucleoLabel("General", icon: .settings) }
+                RuntimeSettingsView()
+                    .tabItem { NucleoLabel("Servers", icon: .server) }
+                MemoryGuardSettingsView()
+                    .tabItem { NucleoLabel("Memory", icon: .memory) }
+                StudioSettingsView()
+                    .tabItem { NucleoLabel("Code", icon: .terminal) }
+                UsageSettingsView()
+                    .tabItem { NucleoLabel("AI Usage", icon: .sparkle) }
+                TalvoSettingsView()
+                    .tabItem { NucleoLabel("Talvo", icon: .talvo) }
+            }
+            .frame(width: 680, height: 620)
+        }
+    }
+}
+
+/// The remote variant's settings: the host first, and none of the tabs that
+/// are about servers, memory and usage on this Mac.
+private struct RemoteSettingsTabs: View {
+    private enum Tab: Hashable { case host, general, code, talvo }
+
+    @ObservedObject private var route = RemoteSettingsRoute.shared
+    @State private var tab: Tab = .host
+
+    var body: some View {
+        TabView(selection: $tab) {
+            RemoteHostSettingsView()
+                .tabItem { NucleoLabel("Host", icon: .server) }
+                .tag(Tab.host)
             GeneralSettingsView()
                 .tabItem { NucleoLabel("General", icon: .settings) }
-            RuntimeSettingsView()
-                .tabItem { NucleoLabel("Servers", icon: .server) }
-            MemoryGuardSettingsView()
-                .tabItem { NucleoLabel("Memory", icon: .memory) }
+                .tag(Tab.general)
             StudioSettingsView()
                 .tabItem { NucleoLabel("Code", icon: .terminal) }
-            UsageSettingsView()
-                .tabItem { NucleoLabel("AI Usage", icon: .sparkle) }
+                .tag(Tab.code)
             TalvoSettingsView()
                 .tabItem { NucleoLabel("Talvo", icon: .talvo) }
+                .tag(Tab.talvo)
         }
         .frame(width: 680, height: 620)
+        .onAppear(perform: followRoute)
+        .onChange(of: route.requested) { followRoute() }
+    }
+
+    /// The sidebar's host row asked for this tab.
+    private func followRoute() {
+        guard route.requested else { return }
+        route.requested = false
+        tab = .host
     }
 }
 
@@ -58,13 +98,17 @@ private struct GeneralSettingsView: View {
             Section("Dock") {
                 Toggle("Show Portly in the Dock", isOn: dockBinding)
 
-                Text("When hidden, Portly stays in the menu bar and keeps supervising servers.")
+                Text(Workplace.isRemote
+                    ? "When hidden, Portly Remote stays in the menu bar."
+                    : "When hidden, Portly stays in the menu bar and keeps supervising servers.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("System access") {
-                SystemAccessSettingsRows(status: systemAccess)
+            if Workplace.watchesThisMac {
+                Section("System access") {
+                    SystemAccessSettingsRows(status: systemAccess)
+                }
             }
 
             Section("Startup") {
@@ -73,7 +117,9 @@ private struct GeneralSettingsView: View {
                     set: updateLaunchAtLogin
                 ))
 
-                Text("Closing the main window keeps Portly and its managed servers running.")
+                Text(Workplace.isRemote
+                    ? "Quitting Portly Remote ends nothing on the host: its terminals keep running and are found again at the next launch."
+                    : "Closing the main window keeps Portly and its managed servers running.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -92,9 +138,11 @@ private struct GeneralSettingsView: View {
 
             Section("Portly") {
                 LabeledContent("Version", value: appVersion)
-                Button("Show Agent Setup") {
-                    agentOnboardingDismissed = false
-                    WindowOpener.openMainWindow()
+                if !Workplace.isRemote {
+                    Button("Show Agent Setup") {
+                        agentOnboardingDismissed = false
+                        WindowOpener.openMainWindow()
+                    }
                 }
             }
         }

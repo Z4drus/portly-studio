@@ -291,6 +291,81 @@ Docker CLI, so **Stop** and **Move to Portly** act on that container instead of 
 
 ---
 
+## Portly Remote
+
+The same code builds a second app, **Portly Remote**, for working from this Mac on projects that
+live on another machine: a desktop that stays on, a server, anything you reach over SSH. Its
+window is the coding cockpit you know, but every terminal is a shell on that host, so the agents,
+the code and the conversations stay there while this Mac only shows them.
+
+```bash
+./build.sh --remote --run
+```
+
+It installs `/Applications/Portly Remote.app` beside Portly Custom and never touches it: the two
+have different names, bundle identifiers, icons (violet instead of blue), settings folders
+(`~/.config/portly-remote`), control ports (`7747`) and executables, and can run at the same time.
+No CLI, skill or agent rule is installed for it, and rebuilding it leaves a running Portly Custom
+alone. Keep Portly Custom for local work, or as the way back when the host is out of reach.
+
+### Naming the host
+
+Settings › Host takes what you would type after `ssh`: a `Host` from your `~/.ssh/config`, or
+`user@host`. Signing in is whatever `ssh` already does for it (a key, an agent), and how the two
+machines reach each other (a LAN, a VPN, a mesh network) is the system's business: Portly holds no
+key, password or network credential. The setting is kept in `~/.config/portly-remote/host.json`,
+on this Mac only:
+
+```json
+{
+  "sshAlias": "build-box",
+  "projectsRoot": "/home/me/projects"
+}
+```
+
+`projectsRoot` is where **Add Project** starts looking. That sheet browses the folders of the host,
+not the Finder, and a project's folder is a path on the host.
+
+The host needs `tmux` for terminals that outlive their connection (without it they still open, and
+end with it), the agent CLI you launch, and `python3` for the Chats list.
+
+### What happens to a terminal
+
+Each pane is a `tmux` session on the host, on a socket of its own (`tmux -L portly`) with settings
+written by Portly, so it never mixes with sessions or a configuration you keep there yourself.
+Opening a pane attaches to its session, creating it on the first visit and typing the agent's
+command into it. From then on:
+
+- **Quitting Portly Remote, closing the lid, losing the network** end nothing. The agent keeps
+  working on the host, and the pane shows the same screen when it attaches again.
+- **A dropped connection** is said in the pane (the last screen stays visible underneath) and
+  retried on its own, soon at first and then every half minute; the sidebar shows whether the
+  host answers, and the pane attaches again the moment it does.
+- **Waking this Mac up** attaches every pane afresh at once, instead of leaving `ssh` half a
+  minute to notice a connection that died during the sleep. A network that comes back has the
+  host asked right away.
+- **Closing a pane or a session, or resetting a pane,** ends its session on the host. That is the
+  only way one goes away, short of the host restarting.
+- **Sessions are kept across launches** instead of being put away: each one attaches again when
+  you open it, and the sidebar marks the ones still running on the host.
+
+Colours arrive in 24 bits, as in a local pane: `tmux` is told the terminal takes them, and
+Claude Code, which falls back to 256 colours under `tmux`, is told it need not.
+
+Whether a Claude Code conversation is opened or resumed is decided on the host, where the
+transcripts are. **Chats** lists the host's conversations for the project. Adding a project
+pre-approves its folder in the host's Claude Code config (the same key the local app writes
+here), so the first session starts on a prompt. Files dropped on a project are sent to its root on
+the host with `scp`.
+
+### What it leaves out
+
+Everything that would act on this Mac while pretending to be about the project is hidden rather
+than shown wrong: dev servers and their logs, ports and memory, the `.env` editor, the Git readout,
+Reveal in Finder, AI usage and the notch, keeping the Mac awake. The loopback API of Portly Remote
+answers `/ping`, `/status`, `/config`, `/projects/add`, `/projects/remove`, `/open`, `/quit` and
+`/reconnect` (what waking up does, on request) only. Portly Custom keeps all of these for local projects.
+
 ## CLI
 
 Every CLI command launches Portly automatically when it is closed. `status` is compact by default:

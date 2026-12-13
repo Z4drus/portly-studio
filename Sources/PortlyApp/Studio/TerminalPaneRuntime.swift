@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftTerm
 
@@ -181,16 +182,41 @@ final class StudioTerminalView: TerminalView {
     }
 }
 
+/// Where a remote terminal lives: the host, the session it keeps there, and
+/// what a brand new session starts with.
+struct RemoteTerminalTarget: Equatable {
+    var alias: String
+    var sessionName: String
+    var launch: RemoteLaunch?
+}
+
+/// The link between a remote terminal and its host.
+enum RemoteLink: Equatable {
+    /// A local terminal, or a remote one not started yet.
+    case none
+    case connected
+    /// The connection dropped; the terminal itself still runs on the host.
+    /// Carries the number of attempts made since.
+    case lost(attempts: Int)
+}
+
 /// One interactive shell inside a session pane, or the project's quick terminal.
 ///
 /// Owns the PTY and the terminal view so both outlive SwiftUI re-renders and
 /// survive switching sessions; the view is only re-parented.
+///
+/// With a `remote` target the shell is not on this Mac: the PTY runs `ssh`,
+/// attached to a session the host keeps alive. Losing the connection then
+/// ends nothing, and the pane attaches again as soon as the host answers.
 final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegate, TerminalViewDelegate {
     let id: String
     let projectID: String
     let projectRoot: String
     let kind: PaneKind
     private(set) var launchCommand: String?
+    private(set) var remote: RemoteTerminalTarget?
+    /// How the pane stands with its host. Always `.none` for a local shell.
+    @Published private(set) var remoteLink: RemoteLink = .none
 
     @Published private(set) var title: String
     @Published private(set) var currentDirectory: String?
@@ -236,6 +262,17 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     /// Output before this date does not count as "working": a shell and an
     /// agent print a lot while starting, which is not the agent thinking.
     private(set) var activityMutedUntil: Date?
+    /// Set while the pane closes its own connection, so the exit that
+    /// follows is not read as a dropped link.
+    private var closingConnection = false
+    private var reconnectWork: DispatchWorkItem?
+    private var hostObservation: AnyCancellable?
+    private var redialObservation: AnyCancellable?
+    /// The connection is being closed to open a new one at once (see `redial`).
+    private var redialing = false
+    /// Attempts that failed in a row, which is what spaces the next one.
+    private var failedAttempts = 0
+    private var connectionOpenedAt: Date?
 
     init(
         id: String,
@@ -244,7 +281,8 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         kind: PaneKind,
         launchCommand: String?,
         initialTitle: String,
-        fontSize: CGFloat
+        fontSize: CGFloat,
+        remote: RemoteTerminalTarget? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -254,6 +292,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         self.defaultTitle = initialTitle
         self.title = initialTitle
         self.fontSize = fontSize
+        self.remote = remote
         super.init()
     }
 
@@ -340,6 +379,29 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         }
     }
 
+    /// The remote counterpart: end the host's session, whatever ran in it,
+    /// and open a new one on `launch`.
+    func reset(remoteLaunch launch: RemoteLaunch?) {
+        guard var target = remote else { return }
+        target.launch = launch
+        remote = target
+        launchCommand = launch?.command
+        muteActivity(for: 4)
+        cancelReconnect()
+        RemoteHost.shared.endSession(named: target.sessionName)
+        if isRunning {
+            // `ssh` returns on its own once the host has ended the session;
+            // the new one must not be asked for before that.
+            restartAfterExit = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, self.restartAfterExit, self.isRunning else { return }
+                self.closeConnection()
+            }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.restart() }
+        }
+    }
+
     func setFontSize(_ size: CGFloat) {
         guard size != fontSize else { return }
         fontSize = size
@@ -350,6 +412,10 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
 
     func start() {
         guard !isRunning else { return }
+        if let remote {
+            startRemote(remote)
+            return
+        }
         LoginEnvironment.ensureResolved()
         let directory = FileManager.default.fileExists(atPath: projectRoot)
             ? projectRoot
@@ -378,6 +444,151 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
             launchWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
         }
+    }
+
+    // MARK: - Remote terminal
+
+    /// Attach to the host's session, creating it on the first visit. The
+    /// agent's command is typed by the host, and only into a new session: a
+    /// terminal found again is shown as it was left.
+    private func startRemote(_ target: RemoteTerminalTarget) {
+        cancelReconnect()
+        closingConnection = false
+        // `ssh` runs here: it needs this Mac's login environment (its agent
+        // socket, its PATH), whatever the host's own may be.
+        LoginEnvironment.ensureResolved()
+        let proc = LocalProcess(delegate: self)
+        process = proc
+        exitCode = nil
+        connectionOpenedAt = Date()
+        let size = getWindowSize()
+        proc.startProcess(
+            executable: RemoteSSH.executable,
+            args: RemotePane.sshArguments(
+                alias: target.alias,
+                sessionName: target.sessionName,
+                directory: projectRoot,
+                launch: target.launch,
+                columns: Int(size.ws_col),
+                rows: Int(size.ws_row)
+            ),
+            environment: TerminalStyling.environment(projectRoot: projectRoot),
+            execName: nil,
+            currentDirectory: FileManager.default.homeDirectoryForCurrentUser.path
+        )
+        isRunning = proc.running
+        hasStarted = true
+        title = defaultTitle
+        // Still `.lost` while a new attempt is under way: the link counts as
+        // back only once the host has sent something.
+        if remoteLink == .none { remoteLink = .connected }
+        // Attaching repaints the whole screen: that is not the agent working.
+        // The mute outlasts the window activity is read over, or the repaint
+        // would count the moment the mute ends.
+        let quiet = KeepAwake.workingWindow + 4
+        if activityMutedUntil.map({ $0 < Date().addingTimeInterval(quiet) }) ?? true { muteActivity(for: quiet) }
+        // A link coming back shows the screen it left; only a first visit
+        // waits behind the launch screen for the agent to draw.
+        if kind == .agent, target.launch != nil, remoteLink == .connected { beginLaunchScreen() }
+        observeHost()
+    }
+
+    /// Leave the host's session running and drop only the connection, as
+    /// quitting the app does.
+    func detach() {
+        cancelReconnect()
+        hostObservation = nil
+        redialObservation = nil
+        guard remote != nil else {
+            terminate()
+            return
+        }
+        closeConnection()
+    }
+
+    private func closeConnection() {
+        closingConnection = true
+        guard let process, process.running, process.shellPid > 0 else {
+            isRunning = false
+            return
+        }
+        kill(process.shellPid, SIGHUP)
+    }
+
+    /// The connection dropped while the terminal goes on, on the host. Say
+    /// so, and attach again: soon, then less often, and at once when the host
+    /// answers again.
+    private func connectionLost() {
+        // Only a connection that held starts a new count. One that printed
+        // a line and fell is the same outage going on, and resetting on it
+        // would have the host tried every other second for as long as it lasts.
+        let held = connectionOpenedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if remoteLink == .connected, RemoteReconnect.held(for: held) { failedAttempts = 0 }
+        let attempts = failedAttempts
+        failedAttempts += 1
+        remoteLink = .lost(attempts: attempts)
+        if attempts == 0 {
+            view?.feed(text: "\r\n\u{1B}[2m[portly] connection to the host lost; the terminal keeps running there.\u{1B}[0m\r\n")
+        }
+        RemoteHost.shared.refresh()
+        scheduleReconnect(after: RemoteReconnect.delay(afterAttempts: attempts))
+    }
+
+    private func scheduleReconnect(after delay: TimeInterval) {
+        reconnectWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.reconnect() }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelReconnect() {
+        reconnectWork?.cancel()
+        reconnectWork = nil
+    }
+
+    /// Try the host again now. Also what the pane's Reconnect button does.
+    func reconnect() {
+        guard remote != nil, !isRunning else { return }
+        if case .lost = remoteLink { remoteLink = .lost(attempts: failedAttempts) }
+        // The last screen stays up under the notice: the host repaints it
+        // in full the moment the session is attached again.
+        start()
+    }
+
+    /// This Mac just woke up. A connection that was open before the sleep
+    /// may be dead while still looking open, and `ssh` would take half a
+    /// minute to notice, swallowing every key until then: attach afresh now.
+    /// The host's session is untouched; it repaints the screen on attach.
+    func redial() {
+        guard remote != nil, hasStarted else { return }
+        if isRunning, let process, process.running, process.shellPid > 0 {
+            redialing = true
+            failedAttempts = 0
+            remoteLink = .lost(attempts: 0)
+            kill(process.shellPid, SIGHUP)
+        } else if case .lost = remoteLink {
+            // Already waiting for the host: stop waiting, and start the
+            // spacing of the attempts over.
+            failedAttempts = 0
+            remoteLink = .lost(attempts: 0)
+            scheduleReconnect(after: 0.2)
+        }
+    }
+
+    private func observeHost() {
+        if redialObservation == nil {
+            redialObservation = RemoteHost.shared.redial
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] in self?.redial() }
+        }
+        guard hostObservation == nil else { return }
+        hostObservation = RemoteHost.shared.$reachability
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] reachability in
+                guard let self, reachability.isOnline, case .lost = self.remoteLink, !self.isRunning else { return }
+                self.scheduleReconnect(after: 0.3)
+            }
     }
 
     // MARK: - Launch screen
@@ -434,6 +645,16 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     func terminate() {
         launchWork?.cancel()
         launchWork = nil
+        if let remote {
+            // Closing a remote terminal ends it on the host too; only a
+            // quit (`detach`) leaves it running there.
+            cancelReconnect()
+            hostObservation = nil
+            redialObservation = nil
+            RemoteHost.shared.endSession(named: remote.sessionName)
+            closeConnection()
+            return
+        }
         guard let process, process.running, process.shellPid > 0 else {
             isRunning = false
             return
@@ -454,6 +675,12 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     }
 
     func clear() {
+        // The host draws a remote terminal: wiping the view under it would
+        // leave the two out of step, so only the shell is asked to clear.
+        guard remote == nil else {
+            send(text: "\u{0C}")
+            return
+        }
         // Same as ⌃L, but also drops the scrollback so it reads as a fresh pane.
         view?.getTerminal().resetToInitialState()
         if let view { view.setNeedsDisplay(view.bounds) }
@@ -474,6 +701,34 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
                 self.restart()
                 return
             }
+            if self.remote != nil {
+                let closedOnPurpose = self.closingConnection
+                self.closingConnection = false
+                if closedOnPurpose {
+                    self.redialing = false
+                    self.remoteLink = .none
+                    self.onExit?(self)
+                    return
+                }
+                if self.redialing {
+                    self.redialing = false
+                    self.scheduleReconnect(after: 0.1)
+                    self.onExit?(self)
+                    return
+                }
+                // `ssh` returns the host's status: 0 when the session ended
+                // there (its shell exited), its own 255 or a signal when the
+                // link dropped under a session that still runs.
+                if RemoteReconnect.sessionEnded(exitCode: self.exitCode) {
+                    self.remoteLink = .none
+                    self.view?.feed(text: "\r\n\u{1B}[2m[portly] the terminal ended on the host\u{1B}[0m\r\n")
+                    self.onExit?(self)
+                } else {
+                    self.connectionLost()
+                    self.onExit?(self)
+                }
+                return
+            }
             let code = self.exitCode.map(String.init) ?? "signal"
             self.view?.feed(text: "\r\n\u{1B}[2m[portly] shell exited (\(code))\u{1B}[0m\r\n")
             self.onExit?(self)
@@ -484,6 +739,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.view?.feed(byteArray: slice)
+            if case .lost = self.remoteLink, self.isRunning { self.remoteLink = .connected }
             self.recentOutput.append(Date())
             if self.recentOutput.count > Self.recentOutputCapacity {
                 self.recentOutput.removeFirst(self.recentOutput.count - Self.recentOutputCapacity)
@@ -574,4 +830,25 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     }
 
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+}
+
+/// When a remote pane tries its host again.
+enum RemoteReconnect {
+    /// Quickly at first, for a Wi-Fi blip; then every half minute, which is
+    /// also covered by the host monitor calling the pane back the moment the
+    /// host answers.
+    static func delay(afterAttempts attempts: Int) -> TimeInterval {
+        let steps: [TimeInterval] = [1.5, 3, 6, 12, 20]
+        return attempts < steps.count ? steps[attempts] : 30
+    }
+
+    /// A connection that lasted this long was a real one, not an attempt
+    /// that got as far as printing something.
+    static func held(for seconds: TimeInterval) -> Bool { seconds >= 5 }
+
+    /// True when `ssh` reported the end of the host's session rather than a
+    /// failure of its own.
+    static func sessionEnded(exitCode: Int32?) -> Bool {
+        exitCode == 0
+    }
 }
