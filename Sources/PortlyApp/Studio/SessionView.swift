@@ -57,7 +57,6 @@ private struct SessionContentView: View {
             SplitLayoutView(
                 layout: session.layout,
                 zoomedPaneID: session.zoomedPaneID,
-                compact: !showsSessionBar,
                 onRatioChange: { splitID, ratio in
                     workspace.setRatio(sessionID: session.id, splitID: splitID, ratio: ratio)
                 },
@@ -70,16 +69,15 @@ private struct SessionContentView: View {
                             isFocused: session.focusedPaneID == pane.id,
                             isZoomed: session.zoomedPaneID == pane.id,
                             canSplit: workspace.canAddPane(to: session.id),
-                            fullBleed: !showsSessionBar
+                            alwaysOutlinesFocus: showsSessionBar
                         )
                     )
                 }
             )
-            .padding(showsSessionBar ? 8 : 0)
             .animation(Motion.paneSwap, value: session.layout.paneIDs)
             .animation(Motion.paneSwap, value: session.zoomedPaneID)
         }
-        .background(showsSessionBar ? Color.clear : Color(nsColor: TerminalTheme.background))
+        .background(Color(nsColor: TerminalTheme.background))
         .navigationTitle(session.name)
         .navigationSubtitle(project?.name ?? "")
         .onChange(of: workspace.sessionBarRenameRequest) {
@@ -330,25 +328,21 @@ private struct PaneView: View {
     let isFocused: Bool
     let isZoomed: Bool
     let canSplit: Bool
-    /// In a project window: square, edge to edge, no card around it, and
-    /// focus shown by a hairline of accent only when there is a choice.
-    var fullBleed = false
+    /// The main window always outlines the terminal you type in. A project
+    /// window, whose tab strip already names the session, outlines it only
+    /// when there is a choice.
+    var alwaysOutlinesFocus = false
 
     @ObservedObject private var workspace = StudioWorkspace.shared
     @State private var hovering = false
     @State private var confirmingReset = false
 
-    private var cornerRadius: CGFloat { fullBleed ? 0 : 10 }
-
+    /// Terminals sit edge to edge, square, with no margin around them: focus
+    /// is a hairline of accent drawn on the terminal's own edge.
     private var outline: Color {
-        if fullBleed {
-            return isFocused && session.panes.count > 1 && !isZoomed ? Color.accentColor.opacity(0.38) : Color.clear
-        }
-        return isFocused ? Color.accentColor.opacity(0.75) : Color(nsColor: TerminalTheme.border)
-    }
-
-    private var outlineWidth: CGFloat {
-        fullBleed ? 1 : (isFocused ? 1.5 : 1)
+        guard isFocused else { return .clear }
+        if alwaysOutlinesFocus { return Color.accentColor.opacity(0.5) }
+        return session.panes.count > 1 && !isZoomed ? Color.accentColor.opacity(0.38) : .clear
     }
 
     var body: some View {
@@ -371,10 +365,9 @@ private struct PaneView: View {
             }
         }
         .background(Color(nsColor: TerminalTheme.background))
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(outline, lineWidth: outlineWidth)
+            Rectangle()
+                .strokeBorder(outline, lineWidth: 1)
                 .allowsHitTesting(false)
         }
         .animation(Motion.state, value: isFocused)
