@@ -22,6 +22,8 @@ enum StudioCommand: Equatable {
     case toggleQuickTerminal
     case editEnvironment
     case clearTerminal
+    /// Remote terminals: write the prompt on this Mac, send it whole.
+    case draftPrompt
 }
 
 /// What a pane is up to, as far as the sidebar can tell from its output.
@@ -701,6 +703,17 @@ final class StudioWorkspace: ObservableObject {
             if flags == [.shift], event.keyCode == 36, let handler = view.onShiftReturn, handler() {
                 return nil
             }
+            // ⌃V asks an agent to paste a picture. One running on another
+            // machine would look at that machine's clipboard: the picture
+            // is sent there first.
+            if flags == [.control], event.charactersIgnoringModifiers == "v",
+               let handler = view.onPictureKey, handler() {
+                return nil
+            }
+            // A terminal with no link takes no key: text goes to its draft.
+            if let handler = view.onDivertKey, handler(event) {
+                return nil
+            }
             return event
         }
     }
@@ -890,6 +903,26 @@ final class StudioWorkspace: ObservableObject {
             }
         }
         if talvoProjectID == nil, talvoPanelProjectID == projectID { talvoPanelProjectID = nil }
+    }
+
+    /// Give each project here the Talvo link its namesake has in the other
+    /// Portly on this Mac, when it has none of its own. The two apps list
+    /// the same projects under different ids, so names are what match.
+    /// Returns how many links were added.
+    @discardableResult
+    func adoptSiblingTalvoLinks(projects: [Project]) -> Int {
+        let folder = PortlyPaths.configDirectory
+            .deletingLastPathComponent()
+            .appendingPathComponent(TalvoCredentials.sibling.configDirectoryName, isDirectory: true)
+        let adopted = SiblingTalvoLinks.read(
+            configFile: folder.appendingPathComponent("config.json"),
+            studioFile: folder.appendingPathComponent("studio.json")
+        ).matching(projects, alreadyLinked: Set(config.talvoLinks.keys))
+        guard !adopted.isEmpty else { return 0 }
+        mutate { config in
+            for (projectID, talvoID) in adopted { config.talvoLinks[projectID] = talvoID }
+        }
+        return adopted.count
     }
 
     /// Show or hide the Talvo mirror of a project over the detail area.
@@ -1123,6 +1156,8 @@ final class StudioWorkspace: ObservableObject {
             runtime.terminate()
         } else if PortlyVariant.current.isRemote {
             RemoteHost.shared.endSession(named: RemotePane.sessionName(for: id))
+            // Its draft, kept from an earlier run, has nowhere to go any more.
+            RemoteDraftStore.shared.set(nil, for: id)
         }
     }
 
@@ -1381,7 +1416,16 @@ final class StudioWorkspace: ObservableObject {
             } else if let sessionID = activeSessionID {
                 focusedRuntime(sessionID: sessionID)?.clear()
             }
+        case .draftPrompt:
+            toggleDraft(of: visibleQuickRuntime ?? activeSessionID.flatMap(focusedRuntime(sessionID:)))
         }
+    }
+
+    /// Open the draft of a remote terminal, or close it and hand the
+    /// keyboard back. A local terminal has none: typing there costs nothing.
+    private func toggleDraft(of runtime: TerminalPaneRuntime?) {
+        guard let runtime, let composer = runtime.composer else { NSSound.beep(); return }
+        if composer.toggle() { runtime.focus() }
     }
 
     /// The same shortcuts, read as a browser reads them while the free
@@ -1407,6 +1451,8 @@ final class StudioWorkspace: ObservableObject {
         case .clearTerminal:
             guard let tab = activeTerminalTab else { return true }
             tabRuntimes[tab.id]?.clear()
+        case .draftPrompt:
+            toggleDraft(of: activeTerminalTab.flatMap { tabRuntimes[$0.id] })
         case .splitRight, .splitLeft, .splitDown, .toggleZoom:
             NSSound.beep()
         case .newSession, .toggleQuickTerminal, .editEnvironment:
@@ -1422,6 +1468,9 @@ final class StudioWorkspace: ObservableObject {
     /// at the next launch.
     func terminateEverything() {
         store.saveNow()
+        // Drafts, and prompts still waiting for the host, are found again
+        // at the next launch.
+        if PortlyVariant.current.isRemote { RemoteDraftStore.shared.flush() }
         for runtime in paneRuntimes.values { runtime.detach() }
         for runtime in quickRuntimes.values { runtime.detach() }
         for runtime in tabRuntimes.values { runtime.detach() }

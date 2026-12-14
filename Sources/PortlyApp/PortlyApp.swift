@@ -108,16 +108,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The last run's sessions are put away before any window shows one;
         // the main window asks again in case it appeared first.
         StudioWorkspace.shared.prepareSessionsAtLaunch(projects: Supervisor.shared.projects)
-        if PortlyVariant.current.isRemote {
-            // The remote variant watches its host, not this Mac: the usage
-            // rings and the notch stay with the local app, so the two never
-            // draw the same readings twice on one screen.
-            RemoteHost.shared.start()
-        } else {
-            // The AI usage rings: the notch on the screen edge and the sidebar
-            // section read from the same store.
-            UsageCenter.shared.start()
-        }
+        // AI usage: the sidebar section, the menu bar rows and, in the
+        // local app, the notch on the screen edge read from the same store.
+        // The remote variant leaves the notch to the local app, so the two
+        // never draw the same readings twice on one screen.
+        UsageCenter.shared.start(showingNotch: !PortlyVariant.current.isRemote)
+        if PortlyVariant.current.isRemote { RemoteHost.shared.start() }
         // Talvo, when a device token was saved on this Mac.
         TalvoCenter.shared.start()
         // The Things panel: to-dos, and the agents' work hanging under them.
@@ -128,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // The app is the supervisor: quitting takes every server down with it.
         RemoteHost.shared.stop()
-        if !PortlyVariant.current.isRemote { UsageCenter.shared.stop() }
+        UsageCenter.shared.stop()
         ThingsCenter.shared.stop()
         KeepAwake.shared.shutdown()
         StudioWorkspace.shared.terminateEverything()

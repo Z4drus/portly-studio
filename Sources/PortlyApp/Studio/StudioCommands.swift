@@ -37,6 +37,11 @@ struct StudioCommands: Commands {
                 Button("Environment Files…") { StudioWorkspace.shared.perform(.editEnvironment) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
             }
+            if Workplace.isRemote {
+                Divider()
+                Button("Write Prompt on This Mac") { StudioWorkspace.shared.perform(.draftPrompt) }
+                    .keyboardShortcut("i", modifiers: .command)
+            }
         }
     }
 }

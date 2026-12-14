@@ -34,9 +34,9 @@ struct SettingsView: View {
 }
 
 /// The remote variant's settings: the host first, and none of the tabs that
-/// are about servers, memory and usage on this Mac.
+/// are about servers and memory on this Mac.
 private struct RemoteSettingsTabs: View {
-    private enum Tab: Hashable { case host, general, code, talvo }
+    private enum Tab: Hashable { case host, general, code, usage, talvo }
 
     @ObservedObject private var route = RemoteSettingsRoute.shared
     @State private var tab: Tab = .host
@@ -52,6 +52,9 @@ private struct RemoteSettingsTabs: View {
             StudioSettingsView()
                 .tabItem { NucleoLabel("Code", icon: .terminal) }
                 .tag(Tab.code)
+            UsageSettingsView()
+                .tabItem { NucleoLabel("AI Usage", icon: .sparkle) }
+                .tag(Tab.usage)
             TalvoSettingsView()
                 .tabItem { NucleoLabel("Talvo", icon: .talvo) }
                 .tag(Tab.talvo)

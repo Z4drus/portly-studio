@@ -515,11 +515,10 @@ struct MainView: View {
 
     private var sidebarActions: some View {
         VStack(spacing: 6) {
-            if Workplace.watchesThisMac {
-                UsageSidebarSection()
-            } else {
-                RemoteHostStatusRow()
-            }
+            // AI usage is an account's, not a machine's: the readings are
+            // the same wherever the agents run.
+            UsageSidebarSection()
+            if Workplace.isRemote { RemoteHostStatusRow() }
 
             sidebarDestinationButton(
                 title: "Terminal",

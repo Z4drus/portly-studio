@@ -525,6 +525,7 @@ private struct TerminalTabContent: View {
             ShellExitedCard(tab: tab, runtime: runtime)
                 .id(tab.id)
         }
+        .overlay(alignment: .bottom) { RemotePaneFooter(runtime: runtime) }
         .background(Color(nsColor: TerminalTheme.background))
     }
 }
@@ -539,14 +540,19 @@ private struct ShellExitedCard: View {
 
     var body: some View {
         ZStack {
-            if case .lost = runtime.remoteLink {
-                RemoteLinkOverlay(runtime: runtime).transition(.opacity)
-            } else if !runtime.isRunning {
+            // A remote tab whose link dropped has not exited; the line
+            // under the terminal says what is going on.
+            if !runtime.isRunning, !linkIsLost {
                 card.transition(.opacity)
             }
         }
         .animation(Motion.paneSwap, value: runtime.isRunning)
         .animation(Motion.paneSwap, value: runtime.remoteLink)
+    }
+
+    private var linkIsLost: Bool {
+        if case .lost = runtime.remoteLink { return true }
+        return false
     }
 
     private var card: some View {

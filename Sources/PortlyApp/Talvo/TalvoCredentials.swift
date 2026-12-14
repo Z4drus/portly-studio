@@ -9,10 +9,33 @@ enum TalvoCredentials {
     static let serverKey = "talvoServerURL"
     /// Each app keeps an item of its own: reading the other's would make the
     /// keychain ask for permission at every launch.
-    private static var service: String {
-        PortlyVariant.current.isRemote ? "dev.portly.remote.talvo" : "dev.portly.talvo"
-    }
+    private static var service: String { service(for: .current) }
     private static let account = "device-token"
+
+    private static func service(for variant: PortlyVariant) -> String {
+        variant.isRemote ? "dev.portly.remote.talvo" : "dev.portly.talvo"
+    }
+
+    /// The other Portly on this Mac: the local app seen from the remote
+    /// variant, and the reverse.
+    static var sibling: PortlyVariant {
+        PortlyVariant.current.isRemote ? .local : .remote
+    }
+
+    /// The Talvo server the other Portly is linked to, read from its
+    /// preferences. Nil when it has no link.
+    static var siblingServerURL: URL? {
+        UserDefaults(suiteName: sibling.bundleIdentifier)?
+            .string(forKey: serverKey)
+            .flatMap(TalvoClient.normalizedBaseURL)
+    }
+
+    /// The other Portly's device token. Its keychain item belongs to that
+    /// app, so macOS asks before handing it over: only ever read because the
+    /// user asked for the link to be copied. Blocks while macOS asks.
+    static func readSiblingToken() -> String? {
+        readToken(service: service(for: sibling))
+    }
 
     static var serverURL: URL? {
         get {
@@ -30,6 +53,10 @@ enum TalvoCredentials {
     /// The device token, or nil when none was saved. Portly's own item, so
     /// reading it never prompts.
     static func readToken() -> String? {
+        readToken(service: service)
+    }
+
+    private static func readToken(service: String) -> String? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: service,

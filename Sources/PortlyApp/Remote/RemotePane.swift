@@ -30,6 +30,12 @@ enum RemotePane {
         return "portly-" + cleaned
     }
 
+    /// Printed by the host as the first thing it does on a new connection,
+    /// once its side of the line has stopped echoing: from there on, what is
+    /// typed reaches the session and nothing else. An operating system
+    /// command no terminal knows, so it draws nothing.
+    static let readyMarker = "\u{1B}]7737;portly-ready\u{07}"
+
     /// The arguments `ssh` is started with to show the terminal.
     static func sshArguments(
         alias: String,
@@ -69,7 +75,14 @@ enum RemotePane {
     /// name for a conversation reaches the pane header; a title that is only
     /// the host's name (what a bare shell reports) is passed on as empty, so
     /// the pane keeps its own.
+    ///
+    /// The line is put in raw mode before anything else, and the mark that
+    /// says so is what this Mac waits for before it sends a key: until
+    /// `tmux` takes the line over, a cooked one would echo every byte back
+    /// and hand `tmux` whatever fitted in an edited line.
     static let attachScript = #"""
+    stty raw -echo 2>/dev/null
+    printf '\033]7737;portly-ready\007'
     NAME=$1; ROOT=$2; LAUNCH=$3; CONVERSATION=$4; COLUMNS_WANTED=$5; ROWS_WANTED=$6
     PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH
     if [ -n "$ROOT" ] && [ ! -d "$ROOT" ]; then
@@ -78,6 +91,7 @@ enum RemotePane {
     if ! command -v tmux >/dev/null 2>&1; then
       printf '\033[2m[portly] tmux is not installed on this host: this terminal ends with the connection.\033[0m\r\n'
       cd "$ROOT" 2>/dev/null || cd
+      stty sane 2>/dev/null
       exec "${SHELL:-/bin/sh}" -l
     fi
     CONF="${TMPDIR:-/tmp}/portly-tmux-$(id -u).conf"

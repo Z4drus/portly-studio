@@ -339,12 +339,19 @@ command into it. From then on:
 
 - **Quitting Portly Remote, closing the lid, losing the network** end nothing. The agent keeps
   working on the host, and the pane shows the same screen when it attaches again.
-- **A dropped connection** is said in the pane (the last screen stays visible underneath) and
-  retried on its own, soon at first and then every half minute; the sidebar shows whether the
-  host answers, and the pane attaches again the moment it does.
+- **A dropped connection** is said in one line under the pane, never over it: the last screen
+  stays readable as it was. It is retried on its own, soon at first and then every half minute;
+  the sidebar shows whether the host answers, and the pane attaches again the moment it does.
 - **Waking this Mac up** attaches every pane afresh at once, instead of leaving `ssh` half a
   minute to notice a connection that died during the sleep. A network that comes back has the
   host asked right away.
+- **Nothing is written to a connection that is not ready.** While `ssh` is still signing in, a
+  line is in its edited, echoing mode: what a terminal sends on its own (the mouse moving over it,
+  the window taking focus) would come back as `^[[<35;40;12M` scribbled on the screen, and reach
+  the program on the host cut in two, typed into its prompt. So the host's side first puts its
+  line in raw mode and prints a mark; until that mark, this Mac holds what is typed (and types it
+  then, in order, unless it waited more than a quarter of a minute) and its emulator reports
+  nothing.
 - **Closing a pane or a session, or resetting a pane,** ends its session on the host. That is the
   only way one goes away, short of the host restarting.
 - **Sessions are kept across launches** instead of being put away: each one attaches again when
@@ -352,6 +359,36 @@ command into it. From then on:
 
 Colours arrive in 24 bits, as in a local pane: `tmux` is told the terminal takes them, and
 Claude Code, which falls back to 256 colours under `tmux`, is told it need not.
+
+### Writing on a slow link
+
+Typing into a terminal on another machine makes every key a round trip: the letter shows when the
+host has sent it back. On a good link nobody notices. On a train each letter lags, and with no link
+there is nothing to type into. Two things answer that, and neither touches the program on the host
+or needs anything installed there:
+
+- **A word when keys are in flight.** If what you typed has not come back after 0.4 s, the pane's
+  header says `syncing…` until it has (or until the host answers at all, for a key that draws
+  nothing). No veil, no dialog. When the host itself answers late, the sidebar says *slow link*
+  and a line under the pane offers the draft.
+- **The draft (⌘I, or the pen in a pane's header).** A field under the terminal, in the
+  terminal's own type, where the prompt is written on this Mac: no key leaves until Return. It is
+  then sent whole, as a paste and a Return, by a command of its own whose answer says the host
+  took it. If the host does not answer, the prompt waits (*Take Back* returns it to the field) and
+  leaves the moment the host is back; the host keeps the id of each prompt it took, so one whose
+  answer was lost is never typed twice. ⇧Return breaks the line, Escape hands the keyboard back to
+  the terminal. With no link at all, typing in the terminal opens the draft by itself. Drafts and
+  prompts still waiting are kept in `~/.config/portly-remote/drafts.json` and survive a relaunch.
+
+### Pictures
+
+A program in a local terminal reads the clipboard itself when asked to paste a picture; one on the
+host would read the host's. So in a remote pane **⌃V** (the key Claude Code pastes a picture with)
+and **⌘V** when the clipboard holds a picture and no text, or picture files copied in the Finder,
+send the picture to the host first, to `~/.cache/portly/pastes` (cleared after a week), then paste
+its path, which is how an agent takes a picture dropped on a terminal. A capture heavier than
+1.5 MB travels as a JPEG. In the draft, pasted pictures are attached to the prompt and sent with
+it.
 
 Whether a Claude Code conversation is opened or resumed is decided on the host, where the
 transcripts are. **Chats** lists the host's conversations for the project. Adding a project
@@ -363,9 +400,21 @@ the host with `scp`.
 
 Everything that would act on this Mac while pretending to be about the project is hidden rather
 than shown wrong: dev servers and their logs, ports and memory, the `.env` editor, the Git readout,
-Reveal in Finder, AI usage and the notch, keeping the Mac awake. The loopback API of Portly Remote
-answers `/ping`, `/status`, `/config`, `/projects/add`, `/projects/remove`, `/open`, `/quit` and
-`/reconnect` (what waking up does, on request) only. Portly Custom keeps all of these for local projects.
+Reveal in Finder, keeping the Mac awake. The loopback API of Portly Remote answers `/ping`,
+`/status`, `/config`, `/projects/add`, `/projects/remove`, `/open`, `/quit`, `/reconnect` (what
+waking up does, on request) and `/talvo/adopt` only. Portly Custom keeps all of these for local
+projects.
+
+AI usage is not left out: it belongs to an account, not to a machine, so the sidebar section and
+the menu bar rows show the same readings as in Portly Custom, read on this Mac. Only the notch
+stays with Portly Custom, so one screen never draws it twice.
+
+### Talvo
+
+The Talvo mirror works as in Portly Custom, with a token of this app's own. When Portly Custom is
+already linked on this Mac, Settings › Talvo offers **Use That Link**: it takes the same server and
+device token (macOS asks once, the keychain item being the other app's) and gives each project the
+Talvo project its namesake has there. `POST /talvo/adopt` does the same from a script.
 
 ## CLI
 

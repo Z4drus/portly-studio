@@ -12,8 +12,9 @@ enum Workplace {
     /// Anything that reads the project's folder from this Mac's disk: Git,
     /// `.env` files, the Finder.
     static var readsProjectFiles: Bool { !isRemote }
-    /// Readings of this Mac itself: resources, listening ports, AI usage,
-    /// keeping it awake while agents work.
+    /// Readings of this Mac itself: resources, listening ports, keeping it
+    /// awake while agents work. AI usage is not one of them: it belongs to
+    /// an account, the same on this Mac and on the host.
     static var watchesThisMac: Bool { !isRemote }
 }
 
@@ -67,6 +68,7 @@ struct RemoteHostStatusRow: View {
         .onHover { hovering = $0 }
         .animation(Motion.hover, value: hovering)
         .animation(Motion.state, value: host.reachability)
+        .animation(Motion.state, value: host.linkIsSlow)
         .help(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Host \(host.isConfigured ? host.alias : "not set"), \(host.statusLabel)")
@@ -78,6 +80,7 @@ struct RemoteHostStatusRow: View {
         case .notConfigured: return "Choose where your projects live"
         case .checking: return "Connecting…"
         case .online:
+            if host.linkIsSlow { return "Connected · slow link" }
             let running = host.sessions.count
             return running == 0 ? "Connected" : "Connected · \(running) running"
         case .offline: return "Unreachable · retrying"
@@ -87,7 +90,10 @@ struct RemoteHostStatusRow: View {
     private var help: String {
         switch host.reachability {
         case .offline(let reason): return "The host does not answer: \(reason). Portly keeps trying; terminals there keep running."
-        case .online: return "Every terminal of this app runs on this host. Click to change it."
+        case .online:
+            return host.linkIsSlow
+                ? "The host answers late. Terminals keep working; ⌘I writes a prompt on this Mac and sends it whole."
+                : "Every terminal of this app runs on this host. Click to change it."
         default: return "The machine this app works on. Click to set it."
         }
     }
@@ -100,7 +106,7 @@ struct RemoteHostStatusRow: View {
                 .controlSize(.mini)
                 .frame(width: 10, height: 10)
         case .online:
-            Circle().fill(Color.green).frame(width: 8, height: 8).padding(1)
+            Circle().fill(host.linkIsSlow ? Color.yellow : Color.green).frame(width: 8, height: 8).padding(1)
         case .offline:
             Circle().fill(Color.orange).frame(width: 8, height: 8).padding(1)
         case .notConfigured:
@@ -113,73 +119,6 @@ struct RemoteHostStatusRow: View {
 final class RemoteSettingsRoute: ObservableObject {
     static let shared = RemoteSettingsRoute()
     @Published var requested = false
-}
-
-// MARK: - A pane that lost its host
-
-/// Shown over a remote terminal whose connection dropped. The last screen
-/// stays visible, dimmed, under it: nothing was lost, the host still runs it.
-struct RemoteLinkOverlay: View {
-    @ObservedObject var runtime: TerminalPaneRuntime
-    @ObservedObject private var host = RemoteHost.shared
-
-    var body: some View {
-        VStack(spacing: 10) {
-            if runtime.isRunning {
-                ProgressView()
-                    .controlSize(.small)
-                    .colorScheme(.dark)
-                    .frame(height: 26)
-            } else {
-                NucleoIconView(.networkOff, size: 26)
-                    .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.5))
-            }
-            Text(title)
-                .font(PortlyTypography.bodyMedium)
-                .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.88))
-            // A width of its own, not `fixedSize` under a flexible one: asked
-            // how small it can get, that reports the height of the text at
-            // zero width, a column of single letters taller than the screen,
-            // and the whole window layout follows it.
-            Text(reason)
-                .font(PortlyTypography.caption)
-                .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.6))
-                .multilineTextAlignment(.center)
-                .lineLimit(5)
-                .frame(width: 320)
-            Button("Reconnect Now") {
-                host.refresh()
-                runtime.reconnect()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(runtime.isRunning)
-        }
-        .padding(20)
-        .background(Color(nsColor: TerminalTheme.background).opacity(0.9), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color(nsColor: TerminalTheme.border))
-        }
-        // The veil over the last screen, dimmed but still readable.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: TerminalTheme.background).opacity(0.72), ignoresSafeAreaEdges: [])
-        .accessibilityElement(children: .combine)
-    }
-
-    /// A link can drop while the host still answers (this Mac slept, the
-    /// network changed): only say the host is unreachable when it is.
-    private var title: String {
-        if runtime.isRunning { return "Reconnecting to the host…" }
-        if case .offline = host.reachability { return "The host is unreachable" }
-        return "Connection lost"
-    }
-
-    private var reason: String {
-        let kept = "This terminal keeps running on the host and comes back as it was."
-        if case .offline(let message) = host.reachability { return "\(message)\n\(kept)" }
-        return kept
-    }
 }
 
 // MARK: - Choosing a folder on the host

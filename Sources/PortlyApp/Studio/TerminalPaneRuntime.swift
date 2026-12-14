@@ -164,6 +164,15 @@ final class StudioTerminalView: TerminalView {
     var onShiftReturn: (() -> Bool)?
     /// Any key typed, before the view sees it: a launch screen lifts on it.
     var onKeyDown: (() -> Void)?
+    /// ⌘V, before the text of the clipboard is pasted. True when the owner
+    /// took the clipboard itself (pictures, for a terminal on another machine).
+    var onPaste: (() -> Bool)?
+    /// ⌃V, the key agents paste a picture with. True when the owner sent the
+    /// picture itself rather than let the key through.
+    var onPictureKey: (() -> Bool)?
+    /// A key about to be typed. True when the owner took it elsewhere,
+    /// because this terminal cannot receive it right now.
+    var onDivertKey: ((NSEvent) -> Bool)?
     private var focusObservation: NSKeyValueObservation?
 
     override func viewDidMoveToWindow() {
@@ -179,6 +188,11 @@ final class StudioTerminalView: TerminalView {
             window?.makeFirstResponder(self)
         }
         super.mouseDown(with: event)
+    }
+
+    override func paste(_ sender: Any) {
+        if onPaste?() == true { return }
+        super.paste(sender)
     }
 }
 
@@ -200,6 +214,12 @@ enum RemoteLink: Equatable {
     case lost(attempts: Int)
 }
 
+/// A picture on its way from this Mac's clipboard to a remote terminal.
+enum RemoteTransfer: Equatable {
+    case sending(count: Int)
+    case failed(String)
+}
+
 /// One interactive shell inside a session pane, or the project's quick terminal.
 ///
 /// Owns the PTY and the terminal view so both outlive SwiftUI re-renders and
@@ -217,6 +237,13 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     private(set) var remote: RemoteTerminalTarget?
     /// How the pane stands with its host. Always `.none` for a local shell.
     @Published private(set) var remoteLink: RemoteLink = .none
+    /// True while keys are on their way and nothing came back yet: a slow
+    /// link, said by a word in the pane's header rather than by silence.
+    @Published private(set) var isSyncing = false
+    /// A pasted picture travelling to the host, or why it did not get there.
+    @Published private(set) var transfer: RemoteTransfer?
+    /// The prompt written on this Mac for this terminal. Nil for a local shell.
+    let composer: RemoteComposer?
 
     @Published private(set) var title: String
     @Published private(set) var currentDirectory: String?
@@ -273,6 +300,16 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     /// Attempts that failed in a row, which is what spaces the next one.
     private var failedAttempts = 0
     private var connectionOpenedAt: Date?
+    /// Holds what is typed until the host's side of a new connection is
+    /// ready for it (see `RemoteInputGate`).
+    private var inputGate = RemoteInputGate()
+    private var attachScanner = RemoteAttachScanner()
+    private var promptGraceWork: DispatchWorkItem?
+    /// When the oldest key still without an answer was sent.
+    private var awaitingEchoSince: Date?
+    private var echoWork: DispatchWorkItem?
+    private var answerObservation: AnyCancellable?
+    private var transferClearWork: DispatchWorkItem?
 
     init(
         id: String,
@@ -293,6 +330,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         self.title = initialTitle
         self.fontSize = fontSize
         self.remote = remote
+        self.composer = remote.map { RemoteComposer(paneID: id, sessionName: $0.sessionName) }
         super.init()
     }
 
@@ -323,6 +361,15 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
             return true
         }
         created.onKeyDown = { [weak self] in self?.revealTerminal() }
+        if remote != nil {
+            created.onPaste = { [weak self] in
+                self?.sendPictures(RemotePasteboard.clip(preferringPictures: false)) ?? false
+            }
+            created.onPictureKey = { [weak self] in
+                self?.sendPictures(RemotePasteboard.clip(preferringPictures: true)) ?? false
+            }
+            created.onDivertKey = { [weak self] event in self?.divertToDraft(event) ?? false }
+        }
         view = created
         if process == nil { start() }
         return created
@@ -406,7 +453,11 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         guard size != fontSize else { return }
         fontSize = size
         view?.font = TerminalStyling.font(size: size)
+        objectWillChange.send()
     }
+
+    /// The terminal's own font, for what is written beside it.
+    var font: NSFont { TerminalStyling.font(size: fontSize) }
 
     // MARK: - Process
 
@@ -454,6 +505,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     private func startRemote(_ target: RemoteTerminalTarget) {
         cancelReconnect()
         closingConnection = false
+        holdInput()
         // `ssh` runs here: it needs this Mac's login environment (its agent
         // socket, its PATH), whatever the host's own may be.
         LoginEnvironment.ensureResolved()
@@ -499,11 +551,178 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         cancelReconnect()
         hostObservation = nil
         redialObservation = nil
+        answerObservation = nil
         guard remote != nil else {
             terminate()
             return
         }
         closeConnection()
+    }
+
+    // MARK: - Remote input
+
+    /// A connection is about to be made: until the host says its line is
+    /// ready, nothing is written to it. The emulator stops reporting the
+    /// mouse and the focus meanwhile, and what is typed waits its turn.
+    private func holdInput() {
+        inputGate.hold()
+        attachScanner.reset()
+        promptGraceWork?.cancel()
+        promptGraceWork = nil
+        view?.feed(text: TerminalReports.silence)
+        clearSync()
+    }
+
+    /// The host's side no longer echoes: what was typed meanwhile goes now.
+    private func releaseInput() {
+        promptGraceWork?.cancel()
+        promptGraceWork = nil
+        guard inputGate.isHolding else { return }
+        let waiting = inputGate.open()
+        guard !waiting.isEmpty, let process, process.running else { return }
+        process.send(data: waiting[...])
+        awaitEcho()
+    }
+
+    /// Everything bound for the host goes through here: keys, pastes, and
+    /// what the emulator reports on its own.
+    private func forward(_ data: ArraySlice<UInt8>) {
+        guard remote != nil else {
+            process?.send(data: data)
+            return
+        }
+        guard let process, process.running else { return }
+        switch inputGate.take(data) {
+        case .pass:
+            process.send(data: data)
+            if !TerminalReports.isReport(data) { awaitEcho() }
+        case .held, .dropped:
+            break
+        }
+    }
+
+    /// A key left. If nothing has come back after a round trip's worth, the
+    /// host is asked how it is; if that goes unanswered too, the link is
+    /// slow, and the pane says it is catching up.
+    private func awaitEcho() {
+        guard awaitingEchoSince == nil else { return }
+        awaitingEchoSince = Date()
+        scheduleEchoCheck(after: RemoteSync.echoGrace) { [weak self] in
+            // Some keys draw nothing. The host answering at all, after the
+            // key left, is as good a sign that it arrived.
+            RemoteHost.shared.refresh()
+            self?.scheduleEchoCheck(after: RemoteSync.answerGrace) { [weak self] in
+                guard let self, !self.isSyncing else { return }
+                self.isSyncing = true
+            }
+        }
+    }
+
+    private func scheduleEchoCheck(after delay: TimeInterval, _ check: @escaping () -> Void) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.awaitingEchoSince != nil else { return }
+            check()
+        }
+        echoWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func clearSync() {
+        echoWork?.cancel()
+        echoWork = nil
+        awaitingEchoSince = nil
+        if isSyncing { isSyncing = false }
+    }
+
+    /// Output without the host's mark is `ssh` asking something itself:
+    /// after a moment, let the answer be typed.
+    private func schedulePromptGrace() {
+        guard promptGraceWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.inputGate.isHolding else { return }
+            // Typed for the terminal, not for a password prompt.
+            self.inputGate.discard()
+            self.releaseInput()
+        }
+        promptGraceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + RemoteSync.promptGrace, execute: work)
+    }
+
+    /// With no link a key typed here would go nowhere: it opens the draft
+    /// instead, where the prompt is written on this Mac and sent whole once
+    /// the host answers.
+    private func divertToDraft(_ event: NSEvent) -> Bool {
+        guard let composer, case .lost = remoteLink, RemoteComposer.typesText(event) else { return false }
+        composer.open(replaying: event)
+        return true
+    }
+
+    // MARK: - Pictures
+
+    /// Send pictures from the clipboard to the host and paste their paths
+    /// here, which is how an agent takes a picture from a terminal. False
+    /// when there is none to send: the key goes its usual way.
+    private func sendPictures(_ clip: RemotePasteboard.Clip?) -> Bool {
+        guard remote != nil, let clip else { return false }
+        if case .sending = transfer { return true }
+        transferClearWork?.cancel()
+        if case .files(let urls) = clip {
+            transfer = .sending(count: urls.count)
+        } else {
+            transfer = .sending(count: 1)
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var paths: [String] = []
+            var failure: String?
+            let items = RemotePasteboard.items(from: clip)
+            if items.isEmpty { failure = "The clipboard's picture could not be read." }
+            for item in items {
+                switch await RemotePaste.upload(item) {
+                case .success(let path): paths.append(path)
+                case .failure(let problem): failure = problem.message
+                }
+            }
+            await MainActor.run { [weak self, paths, failure] in
+                guard let self else { return }
+                self.pastePaths(paths)
+                if let failure {
+                    self.transfer = .failed(failure)
+                    self.clearTransfer(after: 8)
+                } else {
+                    self.transfer = nil
+                }
+            }
+        }
+        return true
+    }
+
+    /// One paste per path, a beat apart: each is attached on its own.
+    private func pastePaths(_ paths: [String]) {
+        for (index, path) in paths.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(index) * 0.3) { [weak self] in
+                self?.paste(text: path)
+            }
+        }
+    }
+
+    /// Hand text to the terminal as a paste, bracketed when the program
+    /// asked for that.
+    private func paste(text: String) {
+        let bracketed = view?.getTerminal().bracketedPasteMode == true
+        send(text: bracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text)
+    }
+
+    func dismissTransfer() {
+        transferClearWork?.cancel()
+        transferClearWork = nil
+        if case .failed = transfer { transfer = nil }
+    }
+
+    private func clearTransfer(after delay: TimeInterval) {
+        transferClearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.dismissTransfer() }
+        transferClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func closeConnection() {
@@ -527,11 +746,20 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         let attempts = failedAttempts
         failedAttempts += 1
         remoteLink = .lost(attempts: attempts)
+        quietEmulator()
         if attempts == 0 {
             view?.feed(text: "\r\n\u{1B}[2m[portly] connection to the host lost; the terminal keeps running there.\u{1B}[0m\r\n")
         }
         RemoteHost.shared.refresh()
         scheduleReconnect(after: RemoteReconnect.delay(afterAttempts: attempts))
+    }
+
+    /// The link is gone: the mouse and the focus have nobody to report to,
+    /// and nothing typed from here on may be written to a dying connection.
+    private func quietEmulator() {
+        inputGate.hold()
+        view?.feed(text: TerminalReports.silence)
+        clearSync()
     }
 
     private func scheduleReconnect(after delay: TimeInterval) {
@@ -565,6 +793,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
             redialing = true
             failedAttempts = 0
             remoteLink = .lost(attempts: 0)
+            quietEmulator()
             kill(process.shellPid, SIGHUP)
         } else if case .lost = remoteLink {
             // Already waiting for the host: stop waiting, and start the
@@ -576,6 +805,14 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     }
 
     private func observeHost() {
+        if answerObservation == nil {
+            answerObservation = RemoteHost.shared.$lastAnswer
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] answered in
+                    guard let self, let answered, let since = self.awaitingEchoSince, answered > since else { return }
+                    self.clearSync()
+                }
+        }
         if redialObservation == nil {
             redialObservation = RemoteHost.shared.redial
                 .receive(on: DispatchQueue.main)
@@ -651,6 +888,8 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
             cancelReconnect()
             hostObservation = nil
             redialObservation = nil
+            answerObservation = nil
+            composer?.forget()
             RemoteHost.shared.endSession(named: remote.sessionName)
             closeConnection()
             return
@@ -670,8 +909,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     }
 
     func send(text: String) {
-        guard let process, process.running else { return }
-        process.send(data: ArraySlice(Array(text.utf8)))
+        forward(ArraySlice(Array(text.utf8)))
     }
 
     func clear() {
@@ -739,6 +977,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.view?.feed(byteArray: slice)
+            if self.remote != nil { self.remoteOutputArrived(slice) }
             if case .lost = self.remoteLink, self.isRunning { self.remoteLink = .connected }
             self.recentOutput.append(Date())
             if self.recentOutput.count > Self.recentOutputCapacity {
@@ -748,6 +987,20 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
                 self.launchBytes += slice.count
                 self.scheduleLaunchQuietCheck(after: AgentLaunchGate.quietInterval)
             }
+        }
+    }
+
+    /// Output from a remote terminal: the mark that opens the input gate, or
+    /// the answer a key was waiting for.
+    private func remoteOutputArrived(_ slice: ArraySlice<UInt8>) {
+        if inputGate.isHolding {
+            if attachScanner.sees(slice) {
+                releaseInput()
+            } else {
+                schedulePromptGrace()
+            }
+        } else if awaitingEchoSince != nil {
+            clearSync()
         }
     }
 
@@ -767,7 +1020,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     // MARK: - TerminalViewDelegate
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        process?.send(data: data)
+        forward(data)
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {

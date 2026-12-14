@@ -37,33 +37,44 @@ struct UsageSettingsView: View {
             }
 
             Section("Where the readings appear") {
-                Picker("Notch", selection: $preferences.notchVisibility) {
-                    ForEach(NotchVisibility.allCases) { Text($0.title).tag($0) }
+                if Workplace.isRemote {
+                    // No notch here: the local app draws it, from the same
+                    // account, and one is enough on a screen.
+                    Toggle("Section at the foot of the sidebar", isOn: $preferences.showInSidebar)
+                    Toggle("Rows in the menu bar popover", isOn: $preferences.showInMenuBar)
+                    Text("The readings are read on this Mac, from the account its agents are signed in with: the same numbers as on the host when both use one account.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Picker("Notch", selection: $preferences.notchVisibility) {
+                        ForEach(NotchVisibility.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(preferences.notchVisibility.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Picker("Edge", selection: $preferences.notchEdge) {
+                        ForEach(NotchEdge.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(preferences.notchVisibility == .hidden)
+
+                    Text(preferences.notchEdge.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("Section above Resources in the sidebar", isOn: $preferences.showInSidebar)
+                    Toggle("Rows in the menu bar popover", isOn: $preferences.showInMenuBar)
+                    Text("The three surfaces are independent: keep the notch alone, the sidebar alone, only the menu bar in menu-bar-only mode, or any mix. Hover a ring in the notch for its windows and reset times; click a ring to refresh it, click elsewhere on the open notch to keep it open, right-click for the menu.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .pickerStyle(.segmented)
-
-                Text(preferences.notchVisibility.explanation)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Picker("Edge", selection: $preferences.notchEdge) {
-                    ForEach(NotchEdge.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(preferences.notchVisibility == .hidden)
-
-                Text(preferences.notchEdge.explanation)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Toggle("Section above Resources in the sidebar", isOn: $preferences.showInSidebar)
-                Toggle("Rows in the menu bar popover", isOn: $preferences.showInMenuBar)
-                Text("The three surfaces are independent: keep the notch alone, the sidebar alone, only the menu bar in menu-bar-only mode, or any mix. Hover a ring in the notch for its windows and reset times; click a ring to refresh it, click elsewhere on the open notch to keep it open, right-click for the menu.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("What the rings show") {

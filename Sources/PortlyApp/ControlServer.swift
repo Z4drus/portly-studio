@@ -93,6 +93,7 @@ final class ControlServer {
     /// process would act on this Mac, where its projects are not.
     static let remoteRoutes: Set<String> = [
         "/ping", "/status", "/config", "/projects/add", "/projects/remove", "/open", "/quit", "/reconnect",
+        "/talvo/adopt",
     ]
 
     private func route(_ request: HTTPRequest) -> (Int, Data) {
@@ -396,6 +397,23 @@ final class ControlServer {
                 // What waking this Mac does: every terminal attaches afresh.
                 DispatchQueue.main.async { RemoteHost.shared.reconnectEverything() }
                 return (200, try ok(PortlyAPI.ActionResponse(affected: [], message: "Reconnecting to the host")))
+
+            case ("POST", "/talvo/adopt"):
+                // The Talvo link of the other Portly on this Mac, and its
+                // projects' links by name. The token is another app's: macOS
+                // asks the user before handing it over, so the outcome comes
+                // later and shows in Settings › Talvo.
+                let sibling = TalvoCredentials.sibling.appName
+                guard TalvoCredentials.siblingServerURL != nil else {
+                    return (409, try fail("\(sibling) has no Talvo link on this Mac to take."))
+                }
+                Task { @MainActor in
+                    if !TalvoCenter.shared.connection.isConfigured {
+                        guard (try? await TalvoCenter.shared.adoptSiblingLink()) != nil else { return }
+                    }
+                    StudioWorkspace.shared.adoptSiblingTalvoLinks(projects: Supervisor.shared.projects)
+                }
+                return (200, try ok(PortlyAPI.ActionResponse(affected: [], message: "Taking the Talvo link of \(sibling)")))
 
             case ("POST", "/quit"):
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {

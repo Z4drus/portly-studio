@@ -360,14 +360,12 @@ private struct PaneView: View {
                     )
                     .transition(AgentLaunchOverlay.transition)
                 }
-                if case .lost = runtime.remoteLink {
-                    RemoteLinkOverlay(runtime: runtime)
-                        .transition(.opacity)
-                } else if !runtime.isRunning {
+                if !runtime.isRunning, !linkIsLost {
                     exitedOverlay
                         .transition(.opacity)
                 }
             }
+            .overlay(alignment: .bottom) { RemotePaneFooter(runtime: runtime) }
         }
         .background(Color(nsColor: TerminalTheme.background))
         .overlay {
@@ -378,6 +376,7 @@ private struct PaneView: View {
         .animation(Motion.state, value: isFocused)
         .animation(Motion.paneSwap, value: runtime.isRunning)
         .animation(Motion.paneSwap, value: runtime.remoteLink)
+        .animation(Motion.state, value: runtime.isSyncing)
         .animation(AgentLaunchOverlay.lift, value: runtime.isLaunching)
         .animation(Motion.state, value: workspace.activity(for: pane.id))
         .onHover { hovering = $0 }
@@ -428,7 +427,7 @@ private struct PaneView: View {
 
             Spacer(minLength: 6)
 
-            if case .lost = runtime.remoteLink {
+            if linkIsLost {
                 Text("offline")
                     .font(PortlyTypography.label)
                     .foregroundStyle(.orange)
@@ -436,9 +435,22 @@ private struct PaneView: View {
                 Text(runtime.remote == nil ? "exited" : "ended")
                     .font(PortlyTypography.label)
                     .foregroundStyle(.orange)
+            } else if runtime.isSyncing {
+                // Keys are on their way over a slow link: said in one word,
+                // where the eye already is, and gone when they land.
+                Text("syncing…")
+                    .font(PortlyTypography.label)
+                    .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.5))
+                    .transition(.opacity)
+                    .help("What you typed is on its way to the host. Nothing is lost; ⌘I writes a prompt on this Mac instead.")
             }
 
             HStack(spacing: 2) {
+                if let composer = runtime.composer {
+                    headerButton(.pen, help: "Write a prompt on this Mac and send it whole (⌘I)") {
+                        if composer.toggle() { runtime.focus() }
+                    }
+                }
                 headerButton(.splitRight, mirrored: true, help: "Split left") {
                     workspace.split(sessionID: session.id, paneID: pane.id, axis: .horizontal, before: true)
                 }
@@ -471,6 +483,11 @@ private struct PaneView: View {
         .background(Color.white.opacity(isFocused ? 0.045 : 0.025))
         .contentShape(Rectangle())
         .onTapGesture { runtime.focus() }
+    }
+
+    private var linkIsLost: Bool {
+        if case .lost = runtime.remoteLink { return true }
+        return false
     }
 
     private var kindIcon: String {

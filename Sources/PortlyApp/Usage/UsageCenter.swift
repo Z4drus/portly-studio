@@ -28,6 +28,7 @@ final class UsageCenter: ObservableObject {
     private var monitors: [String: ClaudeSessionMonitor] = [:]
     private var cancellables = Set<AnyCancellable>()
     private var started = false
+    private var showsNotch = true
 
     private init() {
         let profiles = ClaudeProfile.discover()
@@ -71,9 +72,13 @@ final class UsageCenter: ObservableObject {
         notch.model.now = Date()
     }
 
-    func start() {
+    /// `showingNotch` is false in the remote variant: its readings are the
+    /// same account's as the local app's, and two notches on one screen
+    /// would draw them twice. The sidebar and the menu bar still show them.
+    func start(showingNotch: Bool = true) {
         guard !started else { return }
         started = true
+        showsNotch = showingNotch
         UsageLog.usage.info("claude profiles: \(self.claudeProfiles.map(\.displayPath).joined(separator: ", "), privacy: .public)")
 
         // The stored edge goes in before the panel is ever put up, so a launch
@@ -88,15 +93,17 @@ final class UsageCenter: ObservableObject {
             }
             .store(in: &cancellables)
 
-        preferences.$notchVisibility
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.notch.apply($0) }
-            .store(in: &cancellables)
+        if showsNotch {
+            preferences.$notchVisibility
+                .receive(on: RunLoop.main)
+                .sink { [weak self] in self?.notch.apply($0) }
+                .store(in: &cancellables)
 
-        preferences.$notchEdge
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.notch.apply(edge: $0) }
-            .store(in: &cancellables)
+            preferences.$notchEdge
+                .receive(on: RunLoop.main)
+                .sink { [weak self] in self?.notch.apply(edge: $0) }
+                .store(in: &cancellables)
+        }
 
         // Shaped once from three inputs rather than piped straight through:
         // the notch must never draw a window the user has switched off.
@@ -150,15 +157,17 @@ final class UsageCenter: ObservableObject {
         notch.onHide = { [weak self] in self?.preferences.notchVisibility = .hidden }
 
         store.start()
-        notch.show()
-        notch.apply(preferences.notchVisibility)
+        if showsNotch {
+            notch.show()
+            notch.apply(preferences.notchVisibility)
+        }
     }
 
     func stop() {
         guard started else { return }
         store.stop()
         monitors.values.forEach { $0.stop() }
-        notch.stop()
+        if showsNotch { notch.stop() }
     }
 
     /// Claude Code sessions anywhere on this Mac that say they are working,

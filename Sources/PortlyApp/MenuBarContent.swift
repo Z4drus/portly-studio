@@ -18,7 +18,7 @@ struct MenuBarContent: View {
 
             Divider()
 
-            if Workplace.watchesThisMac { MenuBarUsageRows() }
+            MenuBarUsageRows()
 
             if supervisor.projects.isEmpty {
                 emptyState

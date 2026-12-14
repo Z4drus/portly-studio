@@ -66,6 +66,21 @@ struct TalvoSettingsView: View {
                     Text("In Talvo, open your profile and add a device under Appareils: it shows the token once. The token is stored in your keychain and never leaves this Mac except to reach the server above.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let sibling = TalvoCredentials.siblingServerURL {
+                        Divider()
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(TalvoCredentials.sibling.appName) is linked to \(sibling.host ?? sibling.absoluteString)")
+                                Text("Use the same link here, and give each project the Talvo project its namesake has there. macOS asks once before handing over the token.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Use That Link") { adoptSibling() }
+                                .disabled(connecting)
+                        }
+                    }
                 }
 
                 if let message {
@@ -78,6 +93,16 @@ struct TalvoSettingsView: View {
             if center.connection.isConfigured {
                 Section("Linked projects") {
                     let links = workspace.config.talvoLinks
+                    if TalvoCredentials.siblingServerURL != nil {
+                        HStack {
+                            Text("Projects of the same name in \(TalvoCredentials.sibling.appName) can share their Talvo project.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            Button("Copy Its Links") { adoptSiblingLinks() }
+                                .controlSize(.small)
+                        }
+                    }
                     if links.isEmpty {
                         Text("No project linked yet. Open a project and use the Talvo button at the left of the toolbar.")
                             .font(.caption)
@@ -103,7 +128,7 @@ struct TalvoSettingsView: View {
                 }
 
                 Section("How it stays current") {
-                    Text("Portly keeps one event stream open to Talvo. Each change sends a sequence number, and Portly fetches only what moved since the one it holds, so a change made in Talvo shows here within a second for a few kilobytes an hour. A copy of the light records lives in ~/.config/portly/talvo-cache.json; long texts are read when opened.")
+                    Text("Portly keeps one event stream open to Talvo. Each change sends a sequence number, and Portly fetches only what moved since the one it holds, so a change made in Talvo shows here within a second for a few kilobytes an hour. A copy of the light records lives in ~/.config/\(PortlyVariant.current.configDirectoryName)/talvo-cache.json; long texts are read when opened.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -122,6 +147,37 @@ struct TalvoSettingsView: View {
         case .live: return "Live"
         case .offline(let reason): return "Reconnecting · \(reason)"
         case .refused(let reason): return "Refused · \(reason)"
+        }
+    }
+
+    /// Take the other Portly's Talvo link, and its projects' links with it.
+    private func adoptSibling() {
+        connecting = true
+        message = nil
+        Task {
+            do {
+                let identity = try await center.adoptSiblingLink()
+                let linked = workspace.adoptSiblingTalvoLinks(projects: supervisor.projects)
+                message = "Connected as \(identity.user.name). \(Self.linkedCopy(linked))"
+                messageIsError = false
+            } catch {
+                message = "The link of \(TalvoCredentials.sibling.appName) could not be used: \(error.localizedDescription)"
+                messageIsError = true
+            }
+            connecting = false
+        }
+    }
+
+    private func adoptSiblingLinks() {
+        message = Self.linkedCopy(workspace.adoptSiblingTalvoLinks(projects: supervisor.projects))
+        messageIsError = false
+    }
+
+    private static func linkedCopy(_ count: Int) -> String {
+        switch count {
+        case 0: return "No project here has an unlinked namesake there."
+        case 1: return "1 project linked like its namesake."
+        default: return "\(count) projects linked like their namesakes."
         }
     }
 

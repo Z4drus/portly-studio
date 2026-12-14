@@ -30,10 +30,16 @@ struct ShortcutsHelpPopover: View {
             Row(title: "Default text size", keys: ["⌘", "0"]),
             Row(title: "Clear terminal", keys: ["⌘", "K"]),
         ]),
-        Group(title: "Panels", rows: [
-            Row(title: "Quick terminal", keys: ["⌘", "J"]),
-            Row(title: "Environment files", keys: ["⇧", "⌘", "E"]),
-        ]),
+        Group(title: "Panels", rows: Workplace.isRemote
+            ? [
+                Row(title: "Quick terminal", keys: ["⌘", "J"]),
+                Row(title: "Write a prompt on this Mac", keys: ["⌘", "I"]),
+                Row(title: "Paste a picture", keys: ["⌃", "V"]),
+            ]
+            : [
+                Row(title: "Quick terminal", keys: ["⌘", "J"]),
+                Row(title: "Environment files", keys: ["⇧", "⌘", "E"]),
+            ]),
         Group(title: "Free terminal", rows: [
             Row(title: "New tab", keys: ["⌘", "T"]),
             Row(title: "Close tab", keys: ["⌘", "W"]),

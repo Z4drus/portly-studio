@@ -133,6 +133,19 @@ final class TalvoCenter: ObservableObject {
         return who
     }
 
+    /// Link this Portly to the Talvo the other Portly on this Mac is linked
+    /// to, with the same device token: one device, two windows on it. Talvo
+    /// lets a token keep a few streams open at once.
+    func adoptSiblingLink() async throws -> TalvoIdentity {
+        guard let url = TalvoCredentials.siblingServerURL else {
+            throw TalvoRequestError(kind: .invalidServer)
+        }
+        // macOS may ask for permission here, for as long as the user takes.
+        let token = await Task.detached(priority: .userInitiated) { TalvoCredentials.readSiblingToken() }.value
+        guard let token else { throw TalvoRequestError(kind: .unauthenticated) }
+        return try await connect(serverText: url.absoluteString, token: token)
+    }
+
     /// Forget the token and everything read with it.
     func disconnect() {
         stop(clearingCredentials: true)

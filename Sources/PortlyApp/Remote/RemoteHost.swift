@@ -168,16 +168,43 @@ enum RemoteSSH {
         arguments: [String] = [],
         timeout: TimeInterval = 20
     ) -> RemoteResult {
+        run(
+            alias: alias,
+            command: command(interpreter: interpreter, arguments: arguments),
+            input: Data(script.utf8),
+            timeout: timeout
+        )
+    }
+
+    /// Runs `script` on the host with `input` on its standard input: any
+    /// bytes, a prompt or a picture, never read by a shell. Off the main
+    /// thread only.
+    static func run(
+        alias: String,
+        script: String,
+        arguments: [String] = [],
+        input: Data,
+        timeout: TimeInterval = 20
+    ) -> RemoteResult {
+        run(
+            alias: alias,
+            command: command(interpreter: "/bin/sh -c " + quoted(script) + " portly", arguments: arguments),
+            input: input,
+            timeout: timeout
+        )
+    }
+
+    private static func run(alias: String, command: String, input: Data, timeout: TimeInterval) -> RemoteResult {
         guard RemoteHostSettings.isValidAlias(alias) else {
             return RemoteResult(status: 255, stdout: "", stderr: "No host is configured.")
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = helperOptions() + [alias, command(interpreter: interpreter, arguments: arguments)]
-        let input = Pipe()
+        process.arguments = helperOptions() + [alias, command]
+        let stdin = Pipe()
         let output = Pipe()
         let errors = Pipe()
-        process.standardInput = input
+        process.standardInput = stdin
         process.standardOutput = output
         process.standardError = errors
         do {
@@ -200,8 +227,16 @@ enum RemoteSSH {
             stderr = errors.fileHandleForReading.readDataToEndOfFile()
             group.leave()
         }
-        input.fileHandleForWriting.write(Data(script.utf8))
-        try? input.fileHandleForWriting.close()
+        // On its own thread: a large input over a link that stopped would
+        // otherwise block here, past the timeout meant to give up on it.
+        let writer = stdin.fileHandleForWriting
+        // An `ssh` that died before reading everything must make the write
+        // fail, not raise the signal that would take the whole app down.
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        readers.async {
+            try? writer.write(contentsOf: input)
+            try? writer.close()
+        }
 
         if group.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
@@ -307,6 +342,10 @@ final class RemoteHost: ObservableObject {
     @Published private(set) var sessions: [String: RemoteSessionInfo] = [:]
     /// When the host last answered.
     @Published private(set) var lastAnswer: Date?
+    /// True when the host answers, but much later than it can: a train, a
+    /// phone's connection, a network that drops packets.
+    @Published private(set) var linkIsSlow = false
+    private var slowLink = SlowLinkDetector()
 
     /// Sent when every pane should attach afresh: this Mac just woke up, and
     /// a connection that looks open may be a dead one that swallows keys.
@@ -365,6 +404,8 @@ final class RemoteHost: ObservableObject {
         try? next.write(to: settingsURL)
         homeDirectory = nil
         sessions = [:]
+        slowLink = SlowLinkDetector()
+        linkIsSlow = false
         reachability = next.isConfigured ? .checking : .notConfigured
         poll()
     }
@@ -390,7 +431,7 @@ final class RemoteHost: ObservableObject {
         linkGeneration += 1
         if reachability == .online { reachability = .checking }
         let alias = settings.sshAlias
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             RemoteSSH.dropSharedConnection(alias: alias)
             DispatchQueue.main.async { [weak self] in
                 self?.renewingLink = false
@@ -416,7 +457,9 @@ final class RemoteHost: ObservableObject {
         let alias = settings.sshAlias
         let generation = linkGeneration
         queue.async { [weak self] in
+            let asked = Date()
             let result = RemoteSSH.run(alias: alias, script: Self.pollScript, timeout: 15)
+            let took = Date().timeIntervalSince(asked)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.polling = false
@@ -427,15 +470,17 @@ final class RemoteHost: ObservableObject {
                     self.poll()
                     return
                 }
-                self.apply(result, alias: alias)
+                self.apply(result, alias: alias, took: took)
             }
         }
     }
 
-    private func apply(_ result: RemoteResult, alias: String) {
+    private func apply(_ result: RemoteResult, alias: String, took: TimeInterval) {
         guard result.succeeded else {
             let next = Reachability.offline(result.failureSummary)
             if reachability != next { reachability = next }
+            slowLink.recordSilence()
+            if linkIsSlow { linkIsSlow = false }
             // A shared connection that stopped answering would fail every
             // poll until `ssh` gave up on it: the next one opens its own.
             queue.async { RemoteSSH.dropSharedConnection(alias: alias) }
@@ -445,6 +490,8 @@ final class RemoteHost: ObservableObject {
         if homeDirectory != parsed.home { homeDirectory = parsed.home }
         if hasTmux != parsed.hasTmux { hasTmux = parsed.hasTmux }
         if sessions != parsed.sessions { sessions = parsed.sessions }
+        slowLink.record(answer: took)
+        if linkIsSlow != slowLink.isSlow { linkIsSlow = slowLink.isSlow }
         lastAnswer = Date()
         if reachability != .online { reachability = .online }
     }
@@ -500,6 +547,30 @@ final class RemoteHost: ObservableObject {
         }
     }
 
+    /// Runs a shell script on the host with `input` on its standard input,
+    /// off the main thread.
+    func run(
+        script: String,
+        arguments: [String] = [],
+        input: Data,
+        timeout: TimeInterval = 20
+    ) async -> RemoteResult {
+        let alias = settings.sshAlias
+        return await withCheckedContinuation { continuation in
+            // Not the polling queue: a picture on a slow link must not keep
+            // the host from being asked how it is.
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: RemoteSSH.run(
+                    alias: alias,
+                    script: script,
+                    arguments: arguments,
+                    input: input,
+                    timeout: timeout
+                ))
+            }
+        }
+    }
+
     /// End a terminal on the host for good: its shell and whatever runs in it.
     func endSession(named name: String) {
         guard settings.isConfigured else { return }
@@ -515,7 +586,7 @@ final class RemoteHost: ObservableObject {
         switch reachability {
         case .notConfigured: return "No host"
         case .checking: return "Connecting…"
-        case .online: return "Connected"
+        case .online: return linkIsSlow ? "Connected, slow link" : "Connected"
         case .offline: return "Unreachable"
         }
     }
