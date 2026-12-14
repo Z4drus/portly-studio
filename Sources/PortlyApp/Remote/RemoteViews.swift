@@ -347,7 +347,22 @@ struct RemoteHostSettingsView: View {
     private var draft: RemoteHostSettings {
         RemoteHostSettings(
             sshAlias: alias.trimmingCharacters(in: .whitespaces),
-            projectsRoot: projectsRoot.trimmingCharacters(in: .whitespaces)
+            projectsRoot: projectsRoot.trimmingCharacters(in: .whitespaces),
+            showsFromHost: host.settings.showsFromHost
+        )
+    }
+
+    /// Applied at once, like any switch: the host gets the command, or
+    /// loses it.
+    private var showsFromHost: Binding<Bool> {
+        Binding(
+            get: { host.settings.showsFromHost },
+            set: { allowed in
+                var next = host.settings
+                next.showsFromHost = allowed
+                host.update(next)
+                if !allowed { Task { await RemoteShowCenter.shared.uninstall() } }
+            }
         )
     }
 
@@ -423,6 +438,17 @@ struct RemoteHostSettingsView: View {
                     Button("Check Now") { host.refresh() }
                         .disabled(!host.isConfigured)
                 }
+            }
+
+            Section {
+                Toggle("Let agents on the host show things on this Mac", isOn: showsFromHost)
+                    .disabled(!host.isConfigured)
+            } header: {
+                Text("From the host to this Mac")
+            } footer: {
+                Text("An agent there has no screen you look at. With this on, Portly Remote puts a `portly-show` command on the host (and tells Claude Code about it with a skill): the agent can then open a picture, a PDF, a folder or a page of a local server here, or leave files in your Downloads. This Mac fetches what is named; nothing on the host connects to it. Pictures, PDFs, films and text open; anything that could run is only delivered and pointed at in the Finder. Each time is said at the foot of the window.")
+                    .font(PortlyTypography.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Storage") {

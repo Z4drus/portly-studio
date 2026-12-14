@@ -107,6 +107,7 @@ enum RemotePane {
     set -s set-clipboard on
     set -g window-size latest
     setw -g aggressive-resize on
+    set -gq allow-passthrough on
     PORTLY_TMUX
     # Under a `screen` terminal name tmux draws italics as reverse video, so
     # the `tmux` one is used wherever the host's terminal database has it.
@@ -215,71 +216,6 @@ enum RemoteFiles {
             return .failure(RemoteFailure(message: result.failureSummary, hostUnreachable: result.connectionFailed))
         }
         return .success(listing)
-    }
-}
-
-extension RemoteFiles {
-    /// The names already at the root of `$1`, one per line.
-    static let namesScript = #"""
-    cd -- "$1" 2>/dev/null || exit 2
-    ls -1A
-    """#
-
-    /// A name no entry of `taken` has: `shot.png`, then `shot-2.png`…
-    static func uniqueName(for original: String, taken: Set<String>) -> String {
-        guard taken.contains(original) else { return original }
-        let base = (original as NSString).deletingPathExtension
-        let ext = (original as NSString).pathExtension
-        var counter = 2
-        while true {
-            let candidate = ext.isEmpty ? "\(base)-\(counter)" : "\(base)-\(counter).\(ext)"
-            if !taken.contains(candidate) { return candidate }
-            counter += 1
-        }
-    }
-
-    /// Sends dropped files to the project root on the host, over the shared
-    /// connection. Name clashes get a numeric suffix, as on this Mac. Off the
-    /// main thread only.
-    static func upload(urls: [URL], toRoot root: String, alias: String) -> DropOutcome {
-        var outcome = DropOutcome(copied: [], skipped: [], failed: [])
-        let listing = RemoteSSH.run(alias: alias, script: namesScript, arguments: [root], timeout: 15)
-        guard listing.succeeded else {
-            outcome.failed = urls.map(\.lastPathComponent)
-            return outcome
-        }
-        var taken = Set(listing.stdout.split(whereSeparator: \.isNewline).map(String.init))
-        for url in urls {
-            let name = uniqueName(for: url.lastPathComponent, taken: taken)
-            let destination = (root.hasSuffix("/") ? root : root + "/") + name
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/scp")
-            process.arguments = [
-                "-q", "-r", "-p",
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=8",
-                "-o", "ControlMaster=auto",
-                "-o", "ControlPath=\(RemoteSSH.controlPath)",
-                "-o", "ControlPersist=300",
-                "--", url.path, "\(alias):\(destination)",
-            ]
-            process.standardOutput = Pipe()
-            process.standardError = Pipe()
-            do {
-                try process.run()
-                process.waitUntilExit()
-            } catch {
-                outcome.failed.append(url.lastPathComponent)
-                continue
-            }
-            if process.terminationStatus == 0 {
-                taken.insert(name)
-                outcome.copied.append(name)
-            } else {
-                outcome.failed.append(url.lastPathComponent)
-            }
-        }
-        return outcome
     }
 }
 

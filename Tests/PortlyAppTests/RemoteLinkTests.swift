@@ -109,7 +109,7 @@ final class RemoteLinkTests: XCTestCase {
 
     func testTheMarkIsFoundWholeSplitOrAfterNoise() {
         let mark = RemotePane.readyMarker
-        var scanner = RemoteAttachScanner()
+        var scanner = TerminalMarkScanner(mark: RemotePane.readyMarker)
         XCTAssertTrue(scanner.sees(bytes(mark)))
 
         scanner.reset()
@@ -127,7 +127,7 @@ final class RemoteLinkTests: XCTestCase {
     }
 
     func testAPasswordPromptIsNotTheMark() {
-        var scanner = RemoteAttachScanner()
+        var scanner = TerminalMarkScanner(mark: RemotePane.readyMarker)
         XCTAssertFalse(scanner.sees(bytes("me@host's password: ")))
         XCTAssertFalse(scanner.sees(bytes("\u{1B}]0;title\u{07}")))
     }

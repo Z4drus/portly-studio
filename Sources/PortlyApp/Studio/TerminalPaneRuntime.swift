@@ -303,7 +303,8 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     /// Holds what is typed until the host's side of a new connection is
     /// ready for it (see `RemoteInputGate`).
     private var inputGate = RemoteInputGate()
-    private var attachScanner = RemoteAttachScanner()
+    private var attachScanner = TerminalMarkScanner(mark: RemotePane.readyMarker)
+    private var showScanner = TerminalMarkScanner(mark: RemoteShowScripts.nudge)
     private var promptGraceWork: DispatchWorkItem?
     /// When the oldest key still without an answer was sent.
     private var awaitingEchoSince: Date?
@@ -993,6 +994,8 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     /// Output from a remote terminal: the mark that opens the input gate, or
     /// the answer a key was waiting for.
     private func remoteOutputArrived(_ slice: ArraySlice<UInt8>) {
+        // An agent in this pane just asked to show something: look now.
+        if showScanner.sees(slice) { RemoteHost.shared.refresh() }
         if inputGate.isHolding {
             if attachScanner.sees(slice) {
                 releaseInput()

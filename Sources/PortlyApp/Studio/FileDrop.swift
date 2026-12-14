@@ -84,6 +84,7 @@ enum ProjectFileDrop {
 struct ProjectDropTarget: ViewModifier {
     let project: Project
 
+    @ObservedObject private var transfers = HostTransfers.shared
     @State private var targeted = false
     @State private var outcome: DropOutcome?
     @State private var dismissWork: DispatchWorkItem?
@@ -93,16 +94,24 @@ struct ProjectDropTarget: ViewModifier {
             .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
                 ProjectFileDrop.loadURLs(from: providers) { urls in
                     guard !urls.isEmpty else { return }
-                    DispatchQueue.global(qos: .userInitiated).async {
+                    if Workplace.isRemote {
                         // A remote project's root is on the host: the files
-                        // are sent there, not copied on this Mac.
-                        let result = Workplace.isRemote
-                            ? RemoteFiles.upload(urls: urls, toRoot: project.root, alias: RemoteHost.shared.alias)
-                            : ProjectFileDrop.copy(urls: urls, toRoot: project.root)
+                        // travel there while the window stays yours, their
+                        // progress in the toolbar.
+                        transfers.send(urls: urls, to: project)
+                        return
+                    }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let result = ProjectFileDrop.copy(urls: urls, toRoot: project.root)
                         DispatchQueue.main.async { show(result) }
                     }
                 }
                 return true
+            }
+            .onReceive(transfers.$finishedDrops) { finished in
+                guard let arrived = finished[project.id] else { return }
+                transfers.acknowledgeDrop(projectID: project.id)
+                show(arrived)
             }
             .overlay {
                 if targeted {
@@ -227,7 +236,7 @@ private struct DropToast: View {
             return outcome.failed.isEmpty ? "Nothing to copy" : "Copy failed"
         }
         let verb = Workplace.isRemote ? "sent" : "copied"
-        return count == 1 ? "1 file \(verb) to the project root" : "\(count) files \(verb) to the project root"
+        return count == 1 ? "1 item \(verb) to the project root" : "\(count) items \(verb) to the project root"
     }
 
     private var detail: String {

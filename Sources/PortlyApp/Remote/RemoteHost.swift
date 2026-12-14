@@ -15,16 +15,22 @@ struct RemoteHostSettings: Codable, Equatable {
     var sshAlias: String
     /// The folder the project picker opens in. Empty means the home folder.
     var projectsRoot: String
+    /// Whether an agent on the host may have this Mac open a file, a folder
+    /// or a page it names (`portly-show`). Off until the user says so: it is
+    /// this Mac acting on another machine's word.
+    var showsFromHost: Bool
 
-    init(sshAlias: String = "", projectsRoot: String = "") {
+    init(sshAlias: String = "", projectsRoot: String = "", showsFromHost: Bool = false) {
         self.sshAlias = sshAlias
         self.projectsRoot = projectsRoot
+        self.showsFromHost = showsFromHost
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sshAlias = try c.decodeIfPresent(String.self, forKey: .sshAlias) ?? ""
         projectsRoot = try c.decodeIfPresent(String.self, forKey: .projectsRoot) ?? ""
+        showsFromHost = try c.decodeIfPresent(Bool.self, forKey: .showsFromHost) ?? false
     }
 
     var isConfigured: Bool { RemoteHostSettings.isValidAlias(sshAlias) }
@@ -149,6 +155,51 @@ enum RemoteSSH {
         process.terminationHandler = { _ in done.signal() }
         guard (try? process.run()) != nil else { return }
         if done.wait(timeout: .now() + 3) == .timedOut { process.terminate() }
+    }
+
+    /// True when something on this Mac accepts connections on `port`.
+    static func isListeningLocally(port: Int) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+
+    /// Asks the shared connection to carry `localhost:port` of this Mac to
+    /// the same port of the host. Nothing is asked when the port already
+    /// answers here. Off the main thread only.
+    static func forward(port: Int, alias: String) -> Bool {
+        guard RemoteHostSettings.isValidAlias(alias), (1...65535).contains(port) else { return false }
+        if isListeningLocally(port: port) { return true }
+        func ask() -> Bool {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = ["-O", "forward", "-L", "127.0.0.1:\(port):localhost:\(port)", "-o", "ControlPath=\(controlPath)", alias]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            let done = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in done.signal() }
+            guard (try? process.run()) != nil else { return false }
+            if done.wait(timeout: .now() + 8) == .timedOut {
+                process.terminate()
+                return false
+            }
+            return process.terminationStatus == 0
+        }
+        if ask() { return true }
+        // No shared connection is open right now: any command opens one.
+        guard run(alias: alias, script: "exit 0", timeout: 15).succeeded else { return false }
+        return ask()
     }
 
     /// Single quotes stop every expansion in the shells a host may run.
@@ -351,10 +402,22 @@ final class RemoteHost: ObservableObject {
     /// a connection that looks open may be a dead one that swallows keys.
     let redial = PassthroughSubject<Void, Never>()
 
+    /// How often the host is asked how it is.
     static let pollInterval: TimeInterval = 6
+    /// And how often while an agent works there and may ask this Mac to
+    /// show something: a picture that opens six seconds late feels broken.
+    static let attentivePollInterval: TimeInterval = 2
+    /// Says whether an agent is at work in one of this app's terminals.
+    var agentsAreWorking: () -> Bool = { false }
     private let queue = DispatchQueue(label: "dev.portly.remote.host", qos: .utility)
     private var timer: Timer?
     private var polling = false
+    private var lastPollAt: Date?
+    /// Ports of the host made to answer on this Mac, to be made so again
+    /// whenever the shared connection that carries them is renewed.
+    private var forwardedPorts: Set<Int> = []
+    private var forwardsNeedRenewal = false
+    private var installedShowCommand = false
     /// Bumped when the shared connection is renewed: an answer asked for
     /// before that came through the old one and says nothing of the new.
     private var linkGeneration = 0
@@ -383,7 +446,7 @@ final class RemoteHost: ObservableObject {
     /// Only the remote variant ever calls this: the local app has no host.
     func start() {
         guard PortlyVariant.current.isRemote, timer == nil else { return }
-        let timer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in self?.poll() }
+        let timer = Timer(timeInterval: Self.attentivePollInterval, repeats: true) { [weak self] _ in self?.tick() }
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
         watcher.onWake = { [weak self] in self?.reconnectEverything() }
@@ -400,14 +463,35 @@ final class RemoteHost: ObservableObject {
 
     func update(_ next: RemoteHostSettings) {
         guard next != settings else { return }
+        let sameHost = next.sshAlias == settings.sshAlias
         settings = next
         try? next.write(to: settingsURL)
+        installedShowCommand = false
+        // Only the folder or a switch changed: the host is the same one.
+        guard !sameHost else {
+            poll()
+            return
+        }
         homeDirectory = nil
         sessions = [:]
+        forwardedPorts = []
         slowLink = SlowLinkDetector()
         linkIsSlow = false
         reachability = next.isConfigured ? .checking : .notConfigured
         poll()
+    }
+
+    /// Whether it is time to ask the host again: every few seconds, and more
+    /// often while an agent there may be asking this Mac for something.
+    static func isPollDue(sinceLast elapsed: TimeInterval?, attentive: Bool) -> Bool {
+        guard let elapsed else { return true }
+        return elapsed >= (attentive ? attentivePollInterval : pollInterval) - 0.25
+    }
+
+    private func tick() {
+        let elapsed = lastPollAt.map { Date().timeIntervalSince($0) }
+        let attentive = settings.showsFromHost && agentsAreWorking()
+        if Self.isPollDue(sinceLast: elapsed, attentive: attentive) { poll() }
     }
 
     /// Ask now rather than at the next tick: a pane just lost its link, or
@@ -429,6 +513,7 @@ final class RemoteHost: ObservableObject {
         guard settings.isConfigured, !renewingLink else { return }
         renewingLink = true
         linkGeneration += 1
+        forwardsNeedRenewal = !forwardedPorts.isEmpty
         if reachability == .online { reachability = .checking }
         let alias = settings.sshAlias
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -442,18 +527,19 @@ final class RemoteHost: ObservableObject {
 
     // MARK: Polling
 
-    private static let pollScript = """
+    private static let pollScript = #"""
     PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-    printf 'home\\t%s\\n' "$HOME"
-    printf 'now\\t%s\\n' "$(date +%s)"
-    if command -v tmux >/dev/null 2>&1; then printf 'tmux\\t1\\n'; else printf 'tmux\\t0\\n'; fi
-    tmux -L portly list-sessions -F 'session\t#{session_name}\t#{session_activity}\t#{session_attached}' 2>/dev/null
-    exit 0
-    """
+    printf 'home\t%s\n' "$HOME"
+    printf 'now\t%s\n' "$(date +%s)"
+    if command -v tmux >/dev/null 2>&1; then printf 'tmux\t1\n'; else printf 'tmux\t0\n'; fi
+    tmux -L portly list-sessions -F 'session\#t#{session_name}\#t#{session_activity}\#t#{session_attached}' 2>/dev/null
+
+    """# + RemoteShowScripts.pendingLines + "\nexit 0\n"
 
     private func poll() {
         guard settings.isConfigured, !polling, !renewingLink else { return }
         polling = true
+        lastPollAt = Date()
         let alias = settings.sshAlias
         let generation = linkGeneration
         queue.async { [weak self] in
@@ -481,6 +567,7 @@ final class RemoteHost: ObservableObject {
             if reachability != next { reachability = next }
             slowLink.recordSilence()
             if linkIsSlow { linkIsSlow = false }
+            forwardsNeedRenewal = !forwardedPorts.isEmpty
             // A shared connection that stopped answering would fail every
             // poll until `ssh` gave up on it: the next one opens its own.
             queue.async { RemoteSSH.dropSharedConnection(alias: alias) }
@@ -494,12 +581,45 @@ final class RemoteHost: ObservableObject {
         if linkIsSlow != slowLink.isSlow { linkIsSlow = slowLink.isSlow }
         lastAnswer = Date()
         if reachability != .online { reachability = .online }
+        hostAnswered(parsed)
+    }
+
+    /// What follows an answer: the ports that answered here are made to
+    /// again over a renewed connection, the command the host's agents run is
+    /// put there once, and what they asked to show is handed over.
+    private func hostAnswered(_ answer: PollAnswer) {
+        if forwardsNeedRenewal {
+            forwardsNeedRenewal = false
+            let alias = settings.sshAlias
+            let ports = forwardedPorts
+            queue.async { for port in ports { _ = RemoteSSH.forward(port: port, alias: alias) } }
+        }
+        guard settings.showsFromHost else {
+            // Said to the agent rather than left to time out.
+            if !answer.showRequests.isEmpty {
+                MainActor.assumeIsolated { RemoteShowCenter.shared.received(answer.showRequests, hostNow: answer.now ?? 0) }
+            }
+            return
+        }
+        if !installedShowCommand {
+            installedShowCommand = true
+            Task { @MainActor [weak self] in
+                if await RemoteShowCenter.shared.install() == false { self?.installedShowCommand = false }
+            }
+        }
+        if !answer.showRequests.isEmpty {
+            MainActor.assumeIsolated { RemoteShowCenter.shared.received(answer.showRequests, hostNow: answer.now ?? 0) }
+        }
     }
 
     struct PollAnswer: Equatable {
         var home: String?
         var hasTmux = true
         var sessions: [String: RemoteSessionInfo] = [:]
+        /// The host's clock when it answered, in seconds.
+        var now: TimeInterval?
+        /// What agents there asked this Mac to show, not answered yet.
+        var showRequests: [ShowRequest] = []
     }
 
     static func parsePoll(_ text: String) -> PollAnswer {
@@ -514,9 +634,14 @@ final class RemoteHost: ObservableObject {
             case "tmux" where fields.count >= 2: answer.hasTmux = fields[1] == "1"
             case "session" where fields.count >= 4:
                 raw.append((fields[1], TimeInterval(fields[2]) ?? 0, Int(fields[3]) ?? 0))
+            case "show" where fields.count >= 2:
+                if let request = Data(base64Encoded: fields[1]).flatMap(ShowRequest.decode) {
+                    answer.showRequests.append(request)
+                }
             default: continue
             }
         }
+        answer.now = now
         for entry in raw {
             let idle = now.map { max(0, $0 - entry.activity) } ?? .infinity
             answer.sessions[entry.name] = RemoteSessionInfo(name: entry.name, idleSeconds: idle, attachedClients: entry.attached)
@@ -569,6 +694,20 @@ final class RemoteHost: ObservableObject {
                 ))
             }
         }
+    }
+
+    /// Makes a port of the host answer on this Mac under the same number,
+    /// so a page served there opens here as `localhost`, the only name a dev
+    /// server and its sign-in trust. True when it does, or already did
+    /// (another forwarder, or a server of this Mac's own on that port).
+    func forward(port: Int) async -> Bool {
+        guard settings.isConfigured, (1...65535).contains(port) else { return false }
+        let alias = settings.sshAlias
+        let done: Bool = await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: RemoteSSH.forward(port: port, alias: alias)) }
+        }
+        if done { forwardedPorts.insert(port) }
+        return done
     }
 
     /// End a terminal on the host for good: its shell and whatever runs in it.

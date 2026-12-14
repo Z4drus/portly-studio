@@ -393,8 +393,48 @@ it.
 Whether a Claude Code conversation is opened or resumed is decided on the host, where the
 transcripts are. **Chats** lists the host's conversations for the project. Adding a project
 pre-approves its folder in the host's Claude Code config (the same key the local app writes
-here), so the first session starts on a prompt. Files dropped on a project are sent to its root on
-the host with `scp`.
+here), so the first session starts on a prompt.
+
+### Files, both ways
+
+**To the host.** Files and folders dropped on a project go to its root on the host, and the
+window stays yours while they travel: a ring in the toolbar fills with their progress (click it for
+the list, and to stop one), so the prompt that speaks of them can be written meanwhile. Each item
+is unpacked aside on the host and moved into place whole, so an agent listing the project never
+finds half a folder; a name already taken gets a number. A toast says when they are there and
+offers to tell the agent.
+
+**From the host.** An agent there has no screen you look at. With *Settings › Host › Let agents on
+the host show things on this Mac* on (it is off until you say so), Portly Remote puts a
+`portly-show` command in the host's `~/.local/bin`, and a skill of the same name in
+`~/.claude/skills` when Claude Code is set up there, so the agent knows it exists without a line
+in its standing instructions:
+
+```bash
+portly-show open shot.png report.pdf     # opens them here, in Preview
+portly-show open 3020                    # a dev server of the host, in your browser
+portly-show open http://localhost:3020/tarifs
+portly-show download exports/ invoice.pdf  # your own copies, in Downloads
+```
+
+The command only writes a request in a folder of the host. This Mac, which already talks to the
+host, finds it (within a second or two while an agent works; at once when the pane is on screen),
+fetches what is named and answers, and the command prints what happened for the agent to read.
+Nothing on the host ever connects to this Mac. A page on `localhost` opens as `localhost` here too,
+the only name a dev server and its sign-in trust: the port is carried over the shared SSH
+connection unless something on this Mac already answers on it.
+
+What the host asks is a request, not an order. Pictures, PDFs, films and text open; anything that
+could run (a script, an app, an installer, a web page saved as a file, an archive) is only fetched
+and pointed at in the Finder. Only `http` and `https` addresses are opened. Whatever arrives is
+marked as downloaded, as a browser would mark it, and each time is said at the foot of the window.
+A request more than ten minutes old is not acted on. Opened files are kept a week in
+`~/Library/Caches/dev.portly.remote/shown`.
+
+The same command serves any app that shows a session: one that starts the agent with
+`PORTLY_SHOW_SPOOL` (a folder) and `PORTLY_SHOW_SESSION` (its name for the session) in its
+environment finds the requests in `$PORTLY_SHOW_SPOOL/requests/<id>.json` and answers in
+`$PORTLY_SHOW_SPOOL/results/<id>.json` with `{"status": "claimed" | "done" | "failed", "message": "…"}`.
 
 ### What it leaves out
 

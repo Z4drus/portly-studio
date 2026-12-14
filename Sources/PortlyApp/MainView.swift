@@ -72,6 +72,7 @@ struct MainView: View {
                     }
                 }
                 .projectDropTarget(currentProject)
+                .hostNotices()
                 .overlay {
                     if talvoPresence.isConfigured,
                        let projectID = workspace.talvoPanelProjectID,
@@ -135,6 +136,11 @@ struct MainView: View {
             if Workplace.watchesThisMac {
                 ToolbarItem(placement: .primaryAction) {
                     KeepAwakeToolbarButton()
+                }
+            }
+            if Workplace.isRemote {
+                ToolbarItem(placement: .primaryAction) {
+                    HostTransfersToolbarButton()
                 }
             }
             ToolbarItem(placement: .primaryAction) {

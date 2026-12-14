@@ -169,12 +169,6 @@ final class RemoteVariantTests: XCTestCase {
         XCTAssertFalse(RemoteReconnect.sessionEnded(exitCode: nil))
     }
 
-    func testDroppedFilesGetAFreeNameOnTheHost() {
-        XCTAssertEqual(RemoteFiles.uniqueName(for: "shot.png", taken: []), "shot.png")
-        XCTAssertEqual(RemoteFiles.uniqueName(for: "shot.png", taken: ["shot.png"]), "shot-2.png")
-        XCTAssertEqual(RemoteFiles.uniqueName(for: "notes", taken: ["notes", "notes-2"]), "notes-3")
-    }
-
     func testHostConfigReadSplitsChecksumFromFile() throws {
         let checksum = String(repeating: "a1", count: 32)
         let parsed = try XCTUnwrap(RemoteTrust.parseRead(checksum + "\n{\"projects\":{}}\n"))

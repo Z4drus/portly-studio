@@ -150,12 +150,18 @@ struct SlowLinkDetector: Equatable {
     }
 }
 
-/// Finds, in a terminal's output, the mark the host prints once its side of
-/// the line no longer echoes or edits what it is sent. The output arrives in
-/// pieces of any size, so the mark may straddle two of them.
-struct RemoteAttachScanner {
-    private let marker = Array(RemotePane.readyMarker.utf8)
+/// Finds a mark in a terminal's output: the one the host prints once its
+/// side of the line no longer echoes what it is sent, or the one that says
+/// an agent there asks this Mac to show something. The output arrives in
+/// pieces of any size, so a mark may straddle two of them. A mark starts
+/// with an escape and holds no other.
+struct TerminalMarkScanner {
+    private let marker: [UInt8]
     private var matched = 0
+
+    init(mark: String) {
+        marker = Array(mark.utf8)
+    }
 
     mutating func reset() {
         matched = 0

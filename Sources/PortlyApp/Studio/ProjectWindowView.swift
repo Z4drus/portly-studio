@@ -53,6 +53,11 @@ struct ProjectWindowView: View {
                     KeepAwakeToolbarButton()
                 }
             }
+            if Workplace.isRemote {
+                ToolbarItem(placement: .primaryAction) {
+                    HostTransfersToolbarButton()
+                }
+            }
         }
     }
 
@@ -115,6 +120,7 @@ private struct ProjectWindowBody: View {
                 .animation(Motion.banner, value: workspace.envPanelProjectID)
         }
         .projectDropTarget(project)
+        .hostNotices()
         .onChange(of: sessionIDs, initial: true) { _, ids in
             model.reconcile(sessionIDs: ids)
         }

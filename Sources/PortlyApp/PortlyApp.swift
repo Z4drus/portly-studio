@@ -113,7 +113,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The remote variant leaves the notch to the local app, so the two
         // never draw the same readings twice on one screen.
         UsageCenter.shared.start(showingNotch: !PortlyVariant.current.isRemote)
-        if PortlyVariant.current.isRemote { RemoteHost.shared.start() }
+        if PortlyVariant.current.isRemote {
+            RemoteShowCenter.clearOldShownFiles()
+            RemoteHost.shared.agentsAreWorking = { StudioWorkspace.shared.workingPaneCount() > 0 }
+            RemoteHost.shared.start()
+        }
         // Talvo, when a device token was saved on this Mac.
         TalvoCenter.shared.start()
         // The Things panel: to-dos, and the agents' work hanging under them.

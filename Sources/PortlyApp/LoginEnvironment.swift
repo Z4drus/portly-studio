@@ -70,35 +70,75 @@ enum LoginEnvironment {
     /// `.zprofile` does. Bounded, because a chatty rc file must not hang us.
     static func queryShellPath(timeout: TimeInterval = 6) -> String? {
         let shell = loginShell
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: shell)
         let marker = "__PORTLY_PATH__"
         let command = shell.hasSuffix("fish")
             ? "printf '%s%s\\n' \(marker) \"$PATH\""
             : "printf '%s%s\\n' '\(marker)' \"$PATH\""
-        process.arguments = ["-ilc", command]
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "dumb"
         environment.removeValue(forKey: "PORTLY")
-        process.environment = environment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        deadline.cancel()
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        guard let data = outputInOwnSession(executable: shell, arguments: ["-ilc", command], environment: environment, timeout: timeout),
+              let text = String(data: data, encoding: .utf8) else { return nil }
         // Take the last marker line: rc files may print before it.
         let line = text.split(separator: "\n").last { $0.hasPrefix(marker) }
         return line.map { String($0.dropFirst(marker.count)) }
+    }
+
+    /// Runs a program in a session of its own and returns what it printed,
+    /// or nil when it could not be started.
+    ///
+    /// An interactive shell wants the terminal it was started from. Started
+    /// in the background of one (Portly run from a terminal, a test run
+    /// under a job runner), it is stopped by the system until someone brings
+    /// it forward, which nobody does: it would sit there until the deadline
+    /// and say nothing. In its own session it has no terminal to wait for.
+    static func outputInOwnSession(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: TimeInterval
+    ) -> Data? {
+        var ends: [Int32] = [0, 0]
+        guard pipe(&ends) == 0 else { return nil }
+        let (reading, writing) = (ends[0], ends[1])
+
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_adddup2(&actions, writing, STDOUT_FILENO)
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addclose(&actions, reading)
+        posix_spawn_file_actions_addclose(&actions, writing)
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+
+        let argv = ([executable] + arguments).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, executable, &actions, &attributes, argv, envp)
+        close(writing)
+        guard spawned == 0 else {
+            close(reading)
+            return nil
+        }
+
+        // Past the deadline the whole session goes, whatever the rc files
+        // started in it, so the pipe closes and the read below ends.
+        let deadline = DispatchWorkItem { kill(-pid, SIGKILL) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+        let data = FileHandle(fileDescriptor: reading, closeOnDealloc: true).readDataToEndOfFile()
+        deadline.cancel()
+        var status: Int32 = 0
+        waitpid(pid, &status, 0)
+        return data
     }
 
     static var loginShell: String {

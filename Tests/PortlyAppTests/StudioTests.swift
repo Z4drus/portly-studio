@@ -431,6 +431,25 @@ final class LoginEnvironmentTests: XCTestCase {
         XCTAssertNotNil(path)
         XCTAssertTrue(path?.contains("/usr/bin") ?? false)
     }
+
+    func testAProgramInItsOwnSessionIsReadAndBounded() {
+        let environment = ["PATH": "/usr/bin:/bin", "GREETING": "bonjour"]
+        let printed = LoginEnvironment.outputInOwnSession(
+            executable: "/bin/sh", arguments: ["-c", "printf '%s' \"$GREETING\"; echo ignored >&2"],
+            environment: environment, timeout: 5
+        )
+        XCTAssertEqual(printed.map { String(decoding: $0, as: UTF8.self) }, "bonjour")
+
+        // One that never ends is ended at the deadline, with what it said.
+        let started = Date()
+        let stuck = LoginEnvironment.outputInOwnSession(
+            executable: "/bin/sh", arguments: ["-c", "echo before; sleep 30"], environment: environment, timeout: 0.5
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertEqual(stuck.map { String(decoding: $0, as: UTF8.self) }, "before\n")
+
+        XCTAssertNil(LoginEnvironment.outputInOwnSession(executable: "/nonexistent/shell", arguments: [], environment: [:], timeout: 1))
+    }
 }
 
 final class LoginEnvironmentStabilityTests: XCTestCase {
