@@ -74,8 +74,9 @@ the maintainer's Apple ID and team identifier out of every downloaded copy.
 
 - **Coding sessions per project** — each project holds several sessions; a session is 1 to 5
   terminals split right or down (⌘D / ⇧⌘D), resizable, zoomable (⇧⌘↩), with per-session text size
-  (⌘+ / ⌘−). Splitting and zooming sit in each terminal's own header (and its right-click menu), not
-  in the window toolbar. Layouts live in `~/.config/portly/studio.json`; a shell starts the first time
+  (⌘+ / ⌘−). The terminals fill the session edge to edge, with no margin around them, parted by
+  hairlines; the one you type in carries a thin line of accent. Splitting and zooming sit in each
+  terminal's own header (and its right-click menu), not in the window toolbar. Layouts live in `~/.config/portly/studio.json`; a shell starts the first time
   its session is opened, never before.
 - **A project in its own window** — right-click a project and choose *Open in Separate Window*, or
   click the ↗ next to its **+**: the project leaves the sidebar for a window you can put on any
