@@ -107,6 +107,9 @@ struct TranscriptSummary: Equatable {
 /// `~/.claude/projects/<encoded folder>/<id>.jsonl`.
 enum ClaudeChats {
     static let maximumTitleLength = 140
+    /// What a conversation is listed as when its transcript holds neither a
+    /// title nor a first prompt.
+    static let untitled = "Untitled chat"
 
     /// Every conversation started at the project root, newest first. Only
     /// the head and the tail of each transcript are read. A conversation
@@ -140,6 +143,16 @@ enum ClaudeChats {
         }
     }
 
+    /// One conversation of the project, by its id; nil when it has no
+    /// transcript yet, or nobody spoke in it.
+    static func chat(id: String, projectRoot: String) -> ClaudeChat? {
+        for directory in directories(forProjectRoot: projectRoot) {
+            let url = directory.appendingPathComponent("\(id).jsonl")
+            if FileManager.default.fileExists(atPath: url.path) { return read(url: url, id: id) }
+        }
+        return nil
+    }
+
     static func read(url: URL, id: String) -> ClaudeChat? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -162,7 +175,7 @@ enum ClaudeChats {
         }
         return ClaudeChat(
             id: id,
-            title: summary.title ?? "Untitled chat",
+            title: summary.title ?? untitled,
             lastPrompt: summary.lastPrompt,
             lastExchange: lastExchange
         )
@@ -206,6 +219,40 @@ enum ClaudeChats {
 // MARK: - The list, as the Chats popover shows it
 
 enum ChatHistory {
+    /// Where a conversation is right now, which decides what picking it does.
+    enum Place: Equatable {
+        /// In the focused terminal of the session the list was opened from.
+        case here
+        /// In another Portly terminal: picking it shows that terminal.
+        case open
+        /// In the middle of a turn on a phone, through its bridge on the host.
+        case onPhone
+        /// Run by Claude Code in a terminal outside Portly.
+        case elsewhere
+        case closed
+
+        /// False for a conversation another process is at work in: resuming
+        /// it would put two of them on the same transcript.
+        var canBePicked: Bool { self != .elsewhere && self != .onPhone }
+    }
+
+    /// `openIn` is the Portly terminal that holds the conversation, if one
+    /// does. A terminal of Portly's wins over everything else: picking the
+    /// conversation only shows it.
+    static func place(
+        openIn terminal: (sessionID: String, paneID: String)?,
+        listedFrom sessionID: String,
+        focusedPaneID: String?,
+        isOnPhone: Bool,
+        isRunning: Bool
+    ) -> Place {
+        if let terminal {
+            return terminal.sessionID == sessionID && terminal.paneID == focusedPaneID ? .here : .open
+        }
+        if isOnPhone { return .onPhone }
+        return isRunning ? .elsewhere : .closed
+    }
+
     enum Period: CaseIterable {
         case today
         case yesterday

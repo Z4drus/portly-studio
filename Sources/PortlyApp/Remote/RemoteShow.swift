@@ -116,6 +116,220 @@ enum ShowPolicy {
     }
 }
 
+/// Something an agent on the host showed, as the journal `portly-show` keeps
+/// there tells it: on this Mac, or on a phone that follows the same sessions.
+///
+/// The journal is how what went to the phone is found again here. An entry is
+/// only a record: showing it again makes a new request out of it, which goes
+/// through every check a request from the host goes through.
+struct ShownEntry: Decodable, Equatable, Identifiable {
+    struct Item: Decodable, Equatable {
+        var kind: String
+        var path: String?
+        var name: String?
+        var size: Int64?
+        var url: String?
+        /// What the host found when it was asked just now: whether the file
+        /// is still there, whether a server still listens on the port of a
+        /// page of its own. Nil for what it cannot tell (a page elsewhere).
+        var available: Bool?
+
+        /// The name to list it under: the file's, or the address without
+        /// its scheme.
+        var label: String {
+            if let name, !name.isEmpty { return name }
+            guard let url, let parts = URLComponents(string: url), let host = parts.host else { return url ?? kind }
+            return host + (parts.port.map { ":\($0)" } ?? "") + (parts.path == "/" ? "" : parts.path)
+        }
+
+        var request: ShowRequest.Item {
+            ShowRequest.Item(kind: kind, path: path, name: name, size: size, url: url)
+        }
+    }
+
+    var version: Int
+    var id: String
+    var createdAt: TimeInterval
+    var session: String
+    var cwd: String
+    var action: String
+    /// `phone` or `remote`: who the request was for.
+    var audience: String
+    var items: [Item]
+
+    var wasShownOnPhone: Bool { audience == "phone" }
+
+    /// The folder the agent worked in, which is how a project is told.
+    var origin: String {
+        let name = (cwd as NSString).lastPathComponent
+        return name.isEmpty ? cwd : name
+    }
+
+    var title: String {
+        guard let first = items.first else { return "Nothing" }
+        return items.count == 1 ? first.label : "\(first.label) and \(items.count - 1) more"
+    }
+
+    /// What can still be shown: everything the host did not say is gone.
+    var availableItems: [Item] { items.filter { $0.available != false } }
+
+    /// Why nothing of it can be shown any more, or what is missing from it;
+    /// nil when all of it is still there.
+    var missing: String? {
+        let gone = items.filter { $0.available == false }
+        guard let first = gone.first else { return nil }
+        if gone.count == items.count, items.count == 1 {
+            if first.kind == "url", let port = first.url.flatMap(URL.init(string:)).flatMap(ShowPolicy.hostLocalPort(of:)) {
+                return "No server listens on port \(port) any more"
+            }
+            return "No longer on the host"
+        }
+        return gone.count == items.count ? "None of it is there any more" : "\(gone.count) of \(items.count) no longer there"
+    }
+
+    /// How long ago it was shown, in a few letters. Counted on the host's
+    /// clock, which this Mac's may not agree with.
+    func age(hostNow: TimeInterval) -> String {
+        let seconds = Int(max(0, hostNow - createdAt))
+        switch seconds {
+        case ..<60: return "just now"
+        case ..<3600: return "\(seconds / 60) min ago"
+        case ..<86400: return "\(seconds / 3600) h ago"
+        default: return "\(seconds / 86400) d ago"
+        }
+    }
+
+    /// A new request to open, here and now, what is left of this one.
+    func request(id: String, hostNow: TimeInterval) -> ShowRequest {
+        ShowRequest(
+            version: version,
+            id: id,
+            createdAt: hostNow,
+            session: session,
+            action: ShowRequest.Action.open.rawValue,
+            items: availableItems.map(\.request)
+        )
+    }
+}
+
+/// Reads the journal of what agents showed, on the host.
+enum ShowHistory {
+    static let limit = 20
+
+    struct Listing: Equatable {
+        /// The host's clock when it answered, in seconds: ages are counted
+        /// against it, not against this Mac's.
+        var now: TimeInterval
+        /// Newest first.
+        var entries: [ShownEntry]
+    }
+
+    /// Python 3, on the host. Arguments: how many entries, counted from the
+    /// newest, and the version of them this app reads. Prints one JSON
+    /// object: the host's clock, and each entry as the command wrote it,
+    /// every item with what was found of it just now.
+    static let listScript = #"""
+    import json, os, socket, sys, time
+    from urllib.parse import urlsplit
+
+    limit, version = int(sys.argv[1]), int(sys.argv[2])
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    journal = os.path.join(cache, "portly", "show", "history.jsonl")
+    # The journal is cut back once it weighs a megabyte: its end is enough.
+    TAIL = 512 * 1024
+
+    lines = []
+    try:
+        with open(journal, "rb") as handle:
+            start = max(0, os.path.getsize(journal) - TAIL)
+            handle.seek(start)
+            lines = handle.read().split(b"\n")
+            if start:
+                lines = lines[1:]
+    except OSError:
+        pass
+
+    ports = {}
+
+    def listening(port):
+        if port not in ports:
+            try:
+                socket.create_connection(("localhost", port), timeout=0.4).close()
+                ports[port] = True
+            except OSError:
+                ports[port] = False
+        return ports[port]
+
+    def available(item):
+        kind = item.get("kind")
+        if kind in ("file", "folder"):
+            path = item.get("path")
+            if not isinstance(path, str):
+                return False
+            return os.path.isdir(path) if kind == "folder" else os.path.isfile(path)
+        if kind == "url" and isinstance(item.get("url"), str):
+            try:
+                parts = urlsplit(item["url"])
+                if (parts.hostname or "").lower() in ("localhost", "127.0.0.1", "::1"):
+                    return listening(parts.port or (443 if parts.scheme.lower() == "https" else 80))
+            except ValueError:
+                pass
+        return None
+
+    entries = []
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("version") != version or not isinstance(entry.get("items"), list):
+            continue
+        entry["items"] = [dict(item, available=available(item)) for item in entry["items"] if isinstance(item, dict)]
+        if not entry["items"]:
+            continue
+        entries.append(entry)
+        if len(entries) >= limit:
+            break
+
+    json.dump({"now": time.time(), "entries": entries}, sys.stdout)
+    """#
+
+    /// An entry that does not read as one is left out, not the whole list.
+    private struct Lenient: Decodable {
+        var entry: ShownEntry?
+        init(from decoder: Decoder) throws { entry = try? ShownEntry(from: decoder) }
+    }
+
+    private struct Payload: Decodable {
+        var now: TimeInterval
+        var entries: [Lenient]
+    }
+
+    static func parse(_ text: String) -> Listing? {
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: Data(text.utf8)) else { return nil }
+        let entries = payload.entries
+            .compactMap(\.entry)
+            .filter { $0.version == ShowRequest.supportedVersion && !$0.items.isEmpty }
+        return Listing(now: payload.now, entries: entries)
+    }
+
+    static func list(on host: RemoteHost = .shared) async -> Result<Listing, RemoteFailure> {
+        let result = await host.run(
+            script: listScript,
+            arguments: [String(limit), String(ShowRequest.supportedVersion)],
+            interpreter: "python3 -",
+            timeout: 20
+        )
+        guard result.succeeded, let listing = parse(result.stdout) else {
+            let message = result.status == 127
+                ? "Python 3 is needed on the host to list what its agents showed."
+                : result.failureSummary
+            return .failure(RemoteFailure(message: message, hostUnreachable: result.connectionFailed))
+        }
+        return .success(listing)
+    }
+}
+
 /// The files Portly Remote keeps on the host for this, and the commands that
 /// put them there, list what waits and answer it.
 enum RemoteShowScripts {
@@ -204,6 +418,8 @@ enum RemoteShowScripts {
 
     The command prints what happened: shown, still on its way (a large folder), or nobody watching right now, in which case the request waits a few minutes and is shown when they are back. Say what you showed in one line; do not describe the content at length if they can see it.
 
+    What you show stays listed on their Mac (Portly Remote, Transfers, "Shown by agents"), whichever device it went to, and they can open it again from there: no need to show the same thing twice so that they find it later.
+
     Use it when they ask to see, open, get or download something, and when a result is visual enough that looking beats reading (a design, a chart, a page you changed). Do not use it to announce every file you write, and never to open things they did not ask for more than once. A script, an app or an installer is never opened on their Mac, only delivered: say so if that is what they asked for.
     """#
 
@@ -222,7 +438,9 @@ enum RemoteShowScripts {
 
     A request is written where the app that shows this session looks for it, and
     the answer is waited for a moment. Nothing is sent anywhere by this command
-    itself: the app comes and takes what it was asked to show.
+    itself: the app comes and takes what it was asked to show. Every request is
+    also noted in a journal on this machine, so what was shown on one device can
+    be found again from another.
     """
     import json
     import os
@@ -240,6 +458,10 @@ enum RemoteShowScripts {
     STALE_AFTER = 24 * 3600
     # A folder is measured up to this many files: past that, its size is a floor.
     MEASURED_FILES = 20000
+    # The journal of everything shown is cut back to its last lines once it
+    # weighs this much.
+    JOURNAL_LIMIT = 1024 * 1024
+    JOURNAL_KEPT = 400
 
 
     def fail(message, code=2):
@@ -259,23 +481,29 @@ enum RemoteShowScripts {
         return done.stdout.strip() if done.returncode == 0 else None
 
 
-    def audience():
-        """Where requests go and which session they speak for.
+    def shared_folder():
+        """Portly Remote's own folder, which also holds the journal."""
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        return os.path.join(cache, "portly", "show")
 
-        The app that started this session says so in the environment. A session
-        of Portly Remote started before it did is known by the name of its tmux
-        session. Anything else has nobody watching.
+
+    def audience():
+        """Where requests go, which session they speak for, and who reads them.
+
+        The app that started this session says so in the environment: a phone
+        names a folder of its own. A session of Portly Remote started before it
+        did is known by the name of its tmux session. Anything else has nobody
+        watching.
         """
         spool = os.environ.get("PORTLY_SHOW_SPOOL", "")
         session = os.environ.get("PORTLY_SHOW_SESSION", "")
         if spool:
-            return spool, session
+            return spool, session, "phone"
         pane = os.environ.get("TMUX_PANE", "")
         name = tmux("display-message", "-p", "-t", pane, "#{session_name}") if pane else None
         if os.environ.get("PORTLY_REMOTE") == "1" or (name or "").startswith("portly-"):
-            cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-            return os.path.join(cache, "portly", "show"), name or ""
-        return None, None
+            return shared_folder(), name or "", "remote"
+        return None, None, None
 
 
     def measure(path):
@@ -326,6 +554,48 @@ enum RemoteShowScripts {
                     os.remove(path)
             except OSError:
                 continue
+
+
+    def note(request, watcher):
+        """Adds the request to the journal of everything agents showed.
+
+        One line of JSON per request, in one place whichever app the request
+        was for, so what went to the phone can be found again on the Mac. Each
+        line is one write to a file opened for appending, which keeps lines
+        whole when two agents show something at once. Only a record: failing
+        to keep it changes nothing to the request.
+        """
+        folder = shared_folder()
+        journal = os.path.join(folder, "history.jsonl")
+        entry = {
+            "version": request["version"],
+            "id": request["id"],
+            "createdAt": request["createdAt"],
+            "session": request["session"],
+            "cwd": request["cwd"],
+            "action": request["action"],
+            "audience": watcher,
+            "items": request["items"],
+        }
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            # It lists what the user was shown: theirs alone to read, also
+            # where the folder was there first.
+            os.chmod(folder, 0o700)
+            descriptor = os.open(journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(descriptor, (json.dumps(entry) + "\n").encode("utf-8"))
+            finally:
+                os.close(descriptor)
+            if os.path.getsize(journal) > JOURNAL_LIMIT:
+                with open(journal, "rb") as handle:
+                    kept = handle.readlines()[-JOURNAL_KEPT:]
+                draft = "%s.%d.part" % (journal, os.getpid())
+                with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
+                    handle.writelines(kept)
+                os.replace(draft, journal)
+        except (OSError, ValueError):
+            pass
 
 
     def nudge():
@@ -379,7 +649,7 @@ enum RemoteShowScripts {
         if action == "download" and any(entry["kind"] == "url" for entry in items):
             fail("download takes files and folders; use open for a web address or a port")
 
-        spool, session = audience()
+        spool, session, watcher = audience()
         if spool is None:
             fail("nobody is watching this session from Portly Remote or a phone: there is no one to show it to", 3)
 
@@ -404,6 +674,7 @@ enum RemoteShowScripts {
         with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
             json.dump(request, handle)
         os.replace(draft, pending)
+        note(request, watcher)
         nudge()
 
         answer = os.path.join(results, identifier + ".json")

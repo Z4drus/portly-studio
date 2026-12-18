@@ -151,6 +151,9 @@ struct TerminalSession: Codable, Identifiable, Hashable {
     var id: String
     var projectID: String
     var name: String
+    /// True once you typed the name yourself: it then stays as it is. Until
+    /// then the session is named after its conversations (`SessionNaming`).
+    var isNamedByUser: Bool
     var createdAt: Date
     var layout: PaneLayout
     var focusedPaneID: String?
@@ -162,6 +165,7 @@ struct TerminalSession: Codable, Identifiable, Hashable {
         id: String = TerminalSession.newID(),
         projectID: String,
         name: String,
+        isNamedByUser: Bool = false,
         createdAt: Date = Date(),
         layout: PaneLayout,
         focusedPaneID: String? = nil,
@@ -171,11 +175,27 @@ struct TerminalSession: Codable, Identifiable, Hashable {
         self.id = id
         self.projectID = projectID
         self.name = name
+        self.isNamedByUser = isNamedByUser
         self.createdAt = createdAt
         self.layout = layout
         self.focusedPaneID = focusedPaneID
         self.zoomedPaneID = zoomedPaneID
         self.fontSize = fontSize
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectID = try c.decode(String.self, forKey: .projectID)
+        name = try c.decode(String.self, forKey: .name)
+        // A file written before sessions named themselves says nothing of
+        // who chose the name: there, anything but "Session 3" was typed.
+        isNamedByUser = try c.decodeIfPresent(Bool.self, forKey: .isNamedByUser) ?? !SessionNaming.isPlaceholder(name)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        layout = try c.decode(PaneLayout.self, forKey: .layout)
+        focusedPaneID = try c.decodeIfPresent(String.self, forKey: .focusedPaneID)
+        zoomedPaneID = try c.decodeIfPresent(String.self, forKey: .zoomedPaneID)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize)
     }
 
     static func newID() -> String { "ses_" + String(UUID().uuidString.prefix(8)).lowercased() }
@@ -401,6 +421,9 @@ struct StudioConfig: Codable {
     /// Pre-approve a new project's folder in Claude Code, so its workspace trust
     /// dialog never interrupts the first agent terminal opened there.
     var trustNewProjectsInClaudeCode: Bool
+    /// Name each session after its Claude conversations until you name it
+    /// yourself. Off, a session stays "Session 2".
+    var nameSessionsAfterConversations: Bool
     var sessions: [TerminalSession]
     /// When each project was last worked on: a session opened or an agent busy
     /// in it, a server started or stopped, the project added or brought back
@@ -448,6 +471,7 @@ struct StudioConfig: Codable {
         envPanelSize: CGSize = CGSize(width: 760, height: 520),
         restoreSessionsAtLaunch: Bool = false,
         trustNewProjectsInClaudeCode: Bool = true,
+        nameSessionsAfterConversations: Bool = true,
         sessions: [TerminalSession] = [],
         projectActivity: [String: Date] = [:],
         archivedProjects: Set<String> = [],
@@ -469,6 +493,7 @@ struct StudioConfig: Codable {
         self.envPanelSize = envPanelSize
         self.restoreSessionsAtLaunch = restoreSessionsAtLaunch
         self.trustNewProjectsInClaudeCode = trustNewProjectsInClaudeCode
+        self.nameSessionsAfterConversations = nameSessionsAfterConversations
         self.sessions = sessions
         self.projectActivity = projectActivity
         self.archivedProjects = archivedProjects
@@ -493,6 +518,7 @@ struct StudioConfig: Codable {
         envPanelSize = try c.decodeIfPresent(CGSize.self, forKey: .envPanelSize) ?? CGSize(width: 760, height: 520)
         restoreSessionsAtLaunch = try c.decodeIfPresent(Bool.self, forKey: .restoreSessionsAtLaunch) ?? false
         trustNewProjectsInClaudeCode = try c.decodeIfPresent(Bool.self, forKey: .trustNewProjectsInClaudeCode) ?? true
+        nameSessionsAfterConversations = try c.decodeIfPresent(Bool.self, forKey: .nameSessionsAfterConversations) ?? true
         sessions = try c.decodeIfPresent([TerminalSession].self, forKey: .sessions) ?? []
         projectActivity = try c.decodeIfPresent([String: Date].self, forKey: .projectActivity) ?? [:]
         archivedProjects = try c.decodeIfPresent(Set<String>.self, forKey: .archivedProjects) ?? []

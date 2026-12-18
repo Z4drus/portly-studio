@@ -247,6 +247,12 @@ final class ProjectWindowCenter: NSObject, NSWindowDelegate {
 
     // MARK: - Lookup
 
+    /// A session of the project took another name without anybody typing
+    /// it: its window's subtitle follows.
+    func sessionWasRenamed(inProject projectID: String) {
+        models[projectID]?.updateTitle()
+    }
+
     func model(for window: NSWindow?) -> ProjectWindowModel? {
         guard let raw = window?.identifier?.rawValue, raw.hasPrefix(Self.identifierPrefix) else { return nil }
         return models[String(raw.dropFirst(Self.identifierPrefix.count))]

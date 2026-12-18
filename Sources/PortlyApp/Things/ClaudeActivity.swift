@@ -25,15 +25,16 @@ enum ClaudeActivity {
 
     // MARK: - Sessions
 
-    /// The sessions whose process still runs. The sorting agent's own runs
-    /// are left out: they are Portly's, not yours.
+    /// The sessions whose process still runs. Portly's own headless runs
+    /// (the sorting agent, the naming of sessions) are left out: they are
+    /// not yours.
     static func liveSessions(directory: URL = claudeDirectory.appendingPathComponent("sessions", isDirectory: true)) -> [Session] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names.filter { $0.hasSuffix(".json") }.compactMap { name in
             guard let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let session = session(json: json),
-                  session.cwd != ThingsTriage.workingDirectory.path
+                  !HeadlessClaude.isPortlyRun(cwd: session.cwd)
             else { return nil }
             let startedAt = (json["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
             return ProcessLiveness.isAlive(pid: session.pid, startedAt: startedAt) ? session : nil

@@ -281,4 +281,54 @@ final class RemoteLinkViewTests: XCTestCase {
         store.flush()
         XCTAssertNil(RemoteDraftStore(url: url).entry(for: "kept"))
     }
+
+    // MARK: Lists
+
+    func testWhatAgentsShowedIsListedWithWhatIsGoneGreyedOut() throws {
+        let listing = try XCTUnwrap(ShowHistory.parse(#"""
+        {"now": 100000, "entries": [
+          {"version":1,"id":"a","createdAt":99880,"session":"s","cwd":"/srv/shop","action":"open","audience":"phone",
+           "items":[{"kind":"file","path":"/srv/shop/shot final.png","name":"shot final.png","size":3,"available":true}]},
+          {"version":1,"id":"b","createdAt":96400,"session":"s","cwd":"/srv/shop","action":"open","audience":"remote",
+           "items":[{"kind":"url","url":"http://localhost:3020/tarifs","available":false}]},
+          {"version":1,"id":"c","createdAt":10000,"session":"s","cwd":"/srv/a-project-with-quite-a-long-folder-name","action":"download","audience":"phone",
+           "items":[{"kind":"folder","path":"/srv/x/exports","name":"exports","available":true},
+                    {"kind":"file","path":"/srv/x/invoice.pdf","name":"invoice.pdf","available":false}]}
+        ]}
+        """#))
+        var shown: [String] = []
+        let list = host(
+            ShownByAgentsList(history: listing, failure: nil, isLoading: false, onRefresh: {}, onShow: { shown.append($0.id) }),
+            width: 340, name: "shown-by-agents"
+        )
+        XCTAssertGreaterThan(list.fittingSize.height, 120)
+
+        let empty = host(
+            ShownByAgentsList(history: ShowHistory.Listing(now: 0, entries: []), failure: nil, isLoading: false, onRefresh: {}, onShow: { _ in }),
+            width: 340, name: "shown-by-agents-empty"
+        )
+        XCTAssertLessThan(empty.fittingSize.height, list.fittingSize.height)
+        let unreachable = host(
+            ShownByAgentsList(
+                history: nil, failure: RemoteFailure(message: "The host did not answer in time.", hostUnreachable: true),
+                isLoading: true, onRefresh: {}, onShow: { _ in }
+            ),
+            width: 340, name: "shown-by-agents-unreachable"
+        )
+        XCTAssertGreaterThan(unreachable.fittingSize.height, 40)
+    }
+
+    func testAChatRunningOnThePhoneSaysSoWithoutSqueezingItsTitleOut() {
+        let chat = ClaudeChat(
+            id: "a", title: "Checkout total and the rounding of the VAT line", lastPrompt: "now fix the rounding",
+            lastExchange: Date(timeIntervalSinceNow: -600)
+        )
+        for place in [ChatHistory.Place.onPhone, .elsewhere, .here, .closed] {
+            let row = host(
+                ChatHistoryRow(chat: chat, place: place, isHighlighted: false, action: {}),
+                width: 388, name: "chat-row-\(place)"
+            )
+            XCTAssertGreaterThan(row.fittingSize.height, 30)
+        }
+    }
 }

@@ -13,6 +13,8 @@ struct ChatHistoryPopover: View {
     @State private var chats: [ClaudeChat]?
     /// Conversations some Claude Code process runs right now.
     @State private var running: Set<String> = []
+    /// Conversations in the middle of a turn on a phone, in the remote variant.
+    @State private var onPhone: Set<String> = []
     /// Why the host could not list its conversations, in the remote variant.
     @State private var loadFailure: RemoteFailure?
     @State private var query = ""
@@ -31,7 +33,7 @@ struct ChatHistoryPopover: View {
 
     /// The rows a click or ↩ can act on, in the order they are drawn.
     private var selectableChats: [ClaudeChat] {
-        ChatHistory.grouped(visibleChats).flatMap(\.chats).filter { place(of: $0) != .elsewhere }
+        ChatHistory.grouped(visibleChats).flatMap(\.chats).filter { place(of: $0).canBePicked }
     }
 
     var body: some View {
@@ -224,11 +226,12 @@ struct ChatHistoryPopover: View {
         }
         if Workplace.isRemote {
             // The transcripts are on the host, and so is the list of what
-            // Claude Code runs right now.
+            // Claude Code runs right now, in a terminal or for a phone.
             switch await RemoteChats.list(projectRoot: root) {
             case .success(let found):
                 loadFailure = nil
                 running = found.running
+                onPhone = found.onPhone
                 chats = found.chats
             case .failure(let problem):
                 loadFailure = problem
@@ -245,11 +248,14 @@ struct ChatHistoryPopover: View {
         highlightedID = selectableChats.first?.id
     }
 
-    private func place(of chat: ClaudeChat) -> ChatHistoryRow.Place {
-        if let open = workspace.location(ofChat: chat.id) {
-            return open.sessionID == sessionID && open.paneID == session?.focusedPaneID ? .here : .open
-        }
-        return running.contains(chat.id) ? .elsewhere : .closed
+    private func place(of chat: ClaudeChat) -> ChatHistory.Place {
+        ChatHistory.place(
+            openIn: workspace.location(ofChat: chat.id),
+            listedFrom: sessionID,
+            focusedPaneID: session?.focusedPaneID,
+            isOnPhone: onPhone.contains(chat.id),
+            isRunning: running.contains(chat.id)
+        )
     }
 
     private func moveHighlight(by offset: Int) {
@@ -272,19 +278,9 @@ struct ChatHistoryPopover: View {
 
 /// One past chat: its title, the last thing you asked, when, and where it is
 /// open if it is.
-private struct ChatHistoryRow: View {
-    enum Place {
-        /// In the focused terminal of this session.
-        case here
-        /// In another Portly terminal: picking it shows that terminal.
-        case open
-        /// Run by Claude Code in a terminal outside Portly.
-        case elsewhere
-        case closed
-    }
-
+struct ChatHistoryRow: View {
     let chat: ClaudeChat
-    let place: Place
+    let place: ChatHistory.Place
     let isHighlighted: Bool
     let action: () -> Void
 
@@ -292,7 +288,7 @@ private struct ChatHistoryRow: View {
 
     private var fill: Color {
         if isHighlighted { return Color.accentColor.opacity(0.14) }
-        return Color.primary.opacity(hovering && place != .elsewhere ? 0.06 : 0)
+        return Color.primary.opacity(hovering && place.canBePicked ? 0.06 : 0)
     }
 
     var body: some View {
@@ -320,11 +316,11 @@ private struct ChatHistoryRow: View {
                     if let badge {
                         Text(badge)
                             .font(PortlyTypography.label)
-                            .foregroundStyle(place == .elsewhere ? Color.secondary : Color.accentColor)
+                            .foregroundStyle(place.canBePicked ? Color.accentColor : Color.secondary)
                             .padding(.horizontal, 6)
                             .frame(height: 16)
                             .background(
-                                (place == .elsewhere ? Color.primary : Color.accentColor).opacity(0.12),
+                                (place.canBePicked ? Color.accentColor : Color.primary).opacity(0.12),
                                 in: Capsule()
                             )
                     }
@@ -335,10 +331,10 @@ private struct ChatHistoryRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .opacity(place == .elsewhere ? 0.55 : 1)
+            .opacity(place.canBePicked ? 1 : 0.55)
         }
         .buttonStyle(.plain)
-        .disabled(place == .elsewhere)
+        .disabled(!place.canBePicked)
         .onHover { hovering = $0 }
         .animation(Motion.hover, value: hovering)
         .help(help)
@@ -349,6 +345,7 @@ private struct ChatHistoryRow: View {
         switch place {
         case .here: return "HERE"
         case .open: return "OPEN"
+        case .onPhone: return "RUNNING ON THE PHONE"
         case .elsewhere: return "ELSEWHERE"
         case .closed: return nil
         }
@@ -358,6 +355,7 @@ private struct ChatHistoryRow: View {
         switch place {
         case .here: return "Running in the focused terminal"
         case .open: return "Open in another Portly terminal: show it"
+        case .onPhone: return "Running on the phone. It can be resumed here once its turn there is over."
         case .elsewhere: return "Claude Code runs it in another terminal. Quit it there to resume it here."
         case .closed: return "Resume this chat in the focused terminal"
         }

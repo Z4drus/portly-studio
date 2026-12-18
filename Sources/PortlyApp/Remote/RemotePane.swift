@@ -229,11 +229,13 @@ struct RemoteFailure: Error, Equatable {
 enum RemoteChats {
     /// Python 3, on the host: the same reading of the transcripts' head and
     /// tail that `ClaudeChats` does on this Mac, printed as one JSON object.
-    /// Argument: the project root.
+    /// Arguments: the project root, then the only conversations wanted, if
+    /// not all of them.
     static let listScript = #"""
-    import glob, json, os, sys
+    import glob, json, os, sys, time
 
     root = sys.argv[1]
+    wanted = set(sys.argv[2:])
     base = os.path.join(os.path.expanduser("~"), ".claude", "projects")
     names = [root.replace("/", "-"), "".join(c if (c.isascii() and c.isalnum()) else "-" for c in root)]
     LIMIT = 140
@@ -342,7 +344,7 @@ enum RemoteChats {
     for name in dict.fromkeys(names):
         for path in glob.glob(os.path.join(base, name, "*.jsonl")):
             identifier = os.path.basename(path)[: -len(".jsonl")]
-            if identifier in seen:
+            if identifier in seen or (wanted and identifier not in wanted):
                 continue
             seen.add(identifier)
             try:
@@ -363,7 +365,26 @@ enum RemoteChats {
         except Exception:
             continue
 
-    json.dump({"chats": chats, "running": running}, sys.stdout)
+    # A phone can run the same conversations through a bridge of its own on
+    # this machine, which says what it holds in a file it keeps up to date.
+    # A conversation in the middle of a turn there is told apart; one that
+    # only waits there is free to take, the bridge letting go of it when a
+    # terminal resumes it. A file left behind by a bridge that stopped says
+    # nothing.
+    phone = []
+    try:
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        with open(os.path.join(cache, "portly", "phone", "state.json")) as handle:
+            state = json.load(handle)
+        if time.time() - float(state["updatedAt"]) <= 60:
+            held = [entry for entry in state["sessions"] if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
+            phone = [entry["id"] for entry in held if entry.get("status") in ("running", "waiting")]
+            held_ids = set(entry["id"] for entry in held)
+            running = [identifier for identifier in running if identifier not in held_ids]
+    except Exception:
+        phone = []
+
+    json.dump({"chats": chats, "running": running, "phone": phone}, sys.stdout)
     """#
 
     private struct Payload: Decodable {
@@ -375,31 +396,46 @@ enum RemoteChats {
         }
         var chats: [Chat]
         var running: [String]
+        var phone: [String]?
     }
 
-    static func parse(_ text: String) -> (chats: [ClaudeChat], running: Set<String>)? {
+    /// What the host says of a project's conversations.
+    struct Listing: Equatable {
+        var chats: [ClaudeChat]
+        /// The ones a Claude Code process runs right now, in a terminal.
+        var running: Set<String>
+        /// The ones in the middle of a turn on a phone, through its bridge.
+        var onPhone: Set<String>
+    }
+
+    static func parse(_ text: String) -> Listing? {
         guard let payload = try? JSONDecoder().decode(Payload.self, from: Data(text.utf8)) else { return nil }
         let chats = payload.chats.compactMap { chat -> ClaudeChat? in
             guard let date = ClaudeTranscripts.parseTimestamp(chat.lastExchange) else { return nil }
             return ClaudeChat(
                 id: chat.id,
-                title: chat.title ?? "Untitled chat",
+                title: chat.title ?? ClaudeChats.untitled,
                 lastPrompt: chat.lastPrompt,
                 lastExchange: date
             )
         }
-        return (chats.sorted { $0.lastExchange > $1.lastExchange }, Set(payload.running))
+        return Listing(
+            chats: chats.sorted { $0.lastExchange > $1.lastExchange },
+            running: Set(payload.running),
+            onPhone: Set(payload.phone ?? [])
+        )
     }
 
     /// The project's past conversations and the ones running right now, as
-    /// the host tells them.
+    /// the host tells them. With `only`, just those conversations are read.
     static func list(
         projectRoot: String,
+        only conversationIDs: [String] = [],
         on host: RemoteHost = .shared
-    ) async -> Result<(chats: [ClaudeChat], running: Set<String>), RemoteFailure> {
+    ) async -> Result<Listing, RemoteFailure> {
         let result = await host.run(
             script: listScript,
-            arguments: [projectRoot],
+            arguments: [projectRoot] + conversationIDs,
             interpreter: "python3 -",
             timeout: 30
         )

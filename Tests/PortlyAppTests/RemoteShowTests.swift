@@ -201,6 +201,211 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("spool/requests").path))
     }
 
+    // MARK: The journal of what was shown
+
+    private func journalLines(in cache: URL) throws -> [[String: Any]] {
+        let text = try String(contentsOf: cache.appendingPathComponent("portly/show/history.jsonl"), encoding: .utf8)
+        return try text.split(separator: "\n").map {
+            try XCTUnwrap(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
+        }
+    }
+
+    private func permissions(of url: URL) throws -> Int16? {
+        (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.int16Value
+    }
+
+    func testEveryRequestIsNotedInOneJournalWhicheverAppItWasFor() throws {
+        let path = try installedCommand()
+        let picture = try write("png", to: "project/shot.png")
+        let project = picture.deletingLastPathComponent()
+        let cache = folder.appendingPathComponent("cache")
+        let phoneSpool = folder.appendingPathComponent("phone-spool")
+
+        let onMac = try run(
+            path, ["--wait", "0", "open", "shot.png", "3020"],
+            environment: ["PORTLY_REMOTE": "1", "XDG_CACHE_HOME": cache.path], directory: project
+        )
+        XCTAssertEqual(onMac.status, 0, onMac.errors)
+        let onPhone = try run(
+            path, ["--wait", "0", "download", "shot.png"],
+            environment: ["PORTLY_SHOW_SPOOL": phoneSpool.path, "PORTLY_SHOW_SESSION": "chat-42", "XDG_CACHE_HOME": cache.path],
+            directory: project
+        )
+        XCTAssertEqual(onPhone.status, 0, onPhone.errors)
+
+        // One line each, in the journal's own place, not in the phone's folder.
+        let lines = try journalLines(in: cache)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phoneSpool.appendingPathComponent("history.jsonl").path))
+        XCTAssertEqual(lines.map { $0["audience"] as? String }, ["remote", "phone"])
+        XCTAssertEqual(lines.map { $0["action"] as? String }, ["open", "download"])
+        XCTAssertEqual(lines[1]["session"] as? String, "chat-42")
+        XCTAssertEqual(lines[1]["version"] as? Int, 1)
+        XCTAssertEqual((lines[1]["cwd"] as? String)?.hasSuffix("/project"), true)
+        XCTAssertEqual(Set(lines[0].keys), ["version", "id", "createdAt", "session", "cwd", "action", "audience", "items"])
+
+        // The same request, item for item, as the one the app was handed.
+        let requests = phoneSpool.appendingPathComponent("requests")
+        let name = try XCTUnwrap(try FileManager.default.contentsOfDirectory(atPath: requests.path).first { $0.hasSuffix(".json") })
+        let request = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: requests.appendingPathComponent(name))) as? [String: Any]
+        )
+        XCTAssertEqual(lines[1]["id"] as? String, request["id"] as? String)
+        XCTAssertEqual(lines[1]["createdAt"] as? Double, request["createdAt"] as? Double)
+        XCTAssertEqual(lines[1]["items"] as? NSArray, request["items"] as? NSArray)
+
+        // What the user was shown is theirs alone to read.
+        let show = cache.appendingPathComponent("portly/show")
+        XCTAssertEqual(try permissions(of: show), 0o700)
+        XCTAssertEqual(try permissions(of: show.appendingPathComponent("history.jsonl")), 0o600)
+    }
+
+    func testAJournalThatGrewIsCutBackToItsLastLines() throws {
+        let path = try installedCommand()
+        let cache = folder.appendingPathComponent("cache")
+        let filler = String(repeating: "x", count: 180)
+        let old = (1...6000).map { #"{"version":1,"id":"old-\#($0)","filler":"\#(filler)"}"# }.joined(separator: "\n") + "\n"
+        XCTAssertGreaterThan(old.utf8.count, 1024 * 1024)
+        _ = try write(old, to: "cache/portly/show/history.jsonl")
+
+        let asked = try run(path, ["--wait", "0", "open", "3020"], environment: ["PORTLY_REMOTE": "1", "XDG_CACHE_HOME": cache.path])
+        XCTAssertEqual(asked.status, 0, asked.errors)
+        let lines = try journalLines(in: cache)
+        XCTAssertEqual(lines.count, 400)
+        XCTAssertEqual(lines.first?["id"] as? String, "old-5602")
+        XCTAssertEqual(lines.last?["audience"] as? String, "remote")
+        // Rewritten whole, under its own name: nothing else is left behind.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cache.appendingPathComponent("portly/show").path).sorted(),
+                       ["history.jsonl", "requests", "results"])
+    }
+
+    func testAJournalThatCannotBeKeptStopsNothing() throws {
+        let path = try installedCommand()
+        // Where the journal's folder should be, there is a file.
+        let cache = try write("in the way", to: "cache/portly").deletingLastPathComponent()
+        let spool = folder.appendingPathComponent("spool")
+        let asked = try run(
+            path, ["--wait", "0", "open", "3020"],
+            environment: ["PORTLY_SHOW_SPOOL": spool.path, "XDG_CACHE_HOME": cache.path]
+        )
+        XCTAssertEqual(asked.status, 0, asked.errors)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: spool.appendingPathComponent("requests").path).count, 1)
+    }
+
+    /// A port of this machine with something listening on it, until closed.
+    private func listeningPort() throws -> (port: Int, descriptor: Int32) {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(descriptor, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(listen(descriptor, 4), 0)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(descriptor, $0, &length) }
+        }
+        return (Int(UInt16(bigEndian: address.sin_port)), descriptor)
+    }
+
+    func testWhatWasShownIsListedNewestFirstWithWhatIsStillThere() throws {
+        let path = try installedCommand()
+        let picture = try write("png", to: "site/shot.png")
+        _ = try write("a", to: "site/exports/a.txt")
+        let project = picture.deletingLastPathComponent()
+        let cache = folder.appendingPathComponent("cache")
+        let remote = ["PORTLY_REMOTE": "1", "XDG_CACHE_HOME": cache.path]
+        let phone = ["PORTLY_SHOW_SPOOL": folder.appendingPathComponent("phone-spool").path, "XDG_CACHE_HOME": cache.path]
+        let up = try listeningPort()
+        let down = try listeningPort()
+        close(down.descriptor)
+        defer { close(up.descriptor) }
+
+        for (arguments, environment) in [
+            (["open", "shot.png"], phone),
+            (["open", "exports", "shot.png"], remote),
+            (["open", "\(up.port)"], phone),
+            (["open", "localhost:\(down.port)/tarifs"], remote),
+            (["open", "https://example.com/a?b=1"], remote),
+        ] {
+            let asked = try run(path, ["--wait", "0"] + arguments, environment: environment, directory: project)
+            XCTAssertEqual(asked.status, 0, asked.errors)
+        }
+        try FileManager.default.removeItem(at: picture)
+        // A line that is not a request, and one of a later format, change nothing.
+        let journal = try FileHandle(forWritingTo: cache.appendingPathComponent("portly/show/history.jsonl"))
+        try journal.seekToEnd()
+        try journal.write(contentsOf: Data("not json\n{\"version\":2,\"id\":\"x\",\"items\":[{\"kind\":\"url\"}]}\n".utf8))
+        try journal.close()
+
+        let listed = try run("/usr/bin/env", ["python3", "-", "4", "1"], input: Data(ShowHistory.listScript.utf8), environment: remote)
+        XCTAssertEqual(listed.status, 0, listed.errors)
+        let listing = try XCTUnwrap(ShowHistory.parse(listed.output))
+        // The four newest requests, the newest first.
+        XCTAssertEqual(listing.entries.map(\.title), [
+            "example.com/a", "localhost:\(down.port)/tarifs", "localhost:\(up.port)", "exports and 1 more",
+        ])
+        XCTAssertEqual(listing.entries.map(\.wasShownOnPhone), [false, false, true, false])
+        XCTAssertEqual(listing.entries.map(\.origin), ["site", "site", "site", "site"])
+        XCTAssertGreaterThanOrEqual(listing.now, try XCTUnwrap(listing.entries.first).createdAt)
+
+        // A page elsewhere is not checked; the host's own are, and so are files.
+        XCTAssertNil(listing.entries[0].items[0].available)
+        XCTAssertNil(listing.entries[0].missing)
+        XCTAssertEqual(listing.entries[1].items[0].available, false)
+        XCTAssertEqual(listing.entries[1].missing, "No server listens on port \(down.port) any more")
+        XCTAssertTrue(listing.entries[1].availableItems.isEmpty)
+        XCTAssertEqual(listing.entries[2].items[0].available, true)
+        XCTAssertEqual(listing.entries[3].items.map(\.available), [true, false])
+        XCTAssertEqual(listing.entries[3].missing, "1 of 2 no longer there")
+
+        // Shown again, an entry is a request like any other: what is left
+        // of it, to open, checked as the host's word.
+        let again = listing.entries[3].request(id: "again-ab12cd34", hostNow: listing.now)
+        XCTAssertEqual(again.action, "open")
+        XCTAssertEqual(again.items.map(\.name), ["exports"])
+        XCTAssertNil(again.problem(hostNow: listing.now))
+        XCTAssertNotNil(listing.entries[1].request(id: "again-ab12cd34", hostNow: listing.now).problem(hostNow: listing.now))
+    }
+
+    func testAHostWithNoJournalHasShownNothing() throws {
+        let listed = try run(
+            "/usr/bin/env", ["python3", "-", "20", "1"],
+            input: Data(ShowHistory.listScript.utf8), environment: ["XDG_CACHE_HOME": folder.appendingPathComponent("empty").path]
+        )
+        XCTAssertEqual(listed.status, 0, listed.errors)
+        XCTAssertEqual(try XCTUnwrap(ShowHistory.parse(listed.output)).entries, [])
+        XCTAssertNil(ShowHistory.parse("not json"))
+    }
+
+    func testAnEntryThatDoesNotReadAsOneIsLeftOut() throws {
+        let text = #"""
+        {"now": 2000, "entries": [
+          {"version":1,"id":"a","createdAt":1990,"session":"s","cwd":"/srv/shop","action":"download","audience":"phone",
+           "items":[{"kind":"file","path":"/srv/shop/a.pdf","name":"a.pdf","size":3,"available":false}]},
+          {"version":1,"id":"b","createdAt":"yesterday","items":[]},
+          {"version":3,"id":"c","createdAt":1990,"session":"s","cwd":"/","action":"open","audience":"remote",
+           "items":[{"kind":"url","url":"http://localhost:3000"}]}
+        ]}
+        """#
+        let listing = try XCTUnwrap(ShowHistory.parse(text))
+        XCTAssertEqual(listing.entries.map(\.id), ["a"])
+        let entry = try XCTUnwrap(listing.entries.first)
+        XCTAssertEqual(entry.origin, "shop")
+        XCTAssertEqual(entry.missing, "No longer on the host")
+        XCTAssertTrue(entry.wasShownOnPhone)
+        // Ages are counted on the host's clock, the one that dated the entry.
+        XCTAssertEqual(entry.age(hostNow: listing.now), "just now")
+        XCTAssertEqual(entry.age(hostNow: 1990 + 150), "2 min ago")
+        XCTAssertEqual(entry.age(hostNow: 1990 + 2 * 3600 + 5), "2 h ago")
+        XCTAssertEqual(entry.age(hostNow: 1990 + 3 * 86400), "3 d ago")
+        XCTAssertEqual(entry.age(hostNow: 1000), "just now", "a clock that went back")
+    }
+
     // MARK: What this Mac accepts
 
     private func request(_ items: String, action: String = "open", version: Int = 1, id: String = "20261214T100000-ab12cd34") -> ShowRequest? {

@@ -66,6 +66,16 @@ struct StudioSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Session names") {
+                Toggle("Name sessions after their conversations", isOn: Binding(
+                    get: { workspace.config.nameSessionsAfterConversations },
+                    set: { value in workspace.updateSettings { $0.nameSessionsAfterConversations = value } }
+                ))
+                Text("A session takes the title Claude Code gives its terminal, in a few words. With several Claude terminals, a small model on this Mac is asked now and then what they have in common. A name you type yourself is never replaced; clear it to get the automatic one back.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Sidebar") {
                 Picker("Archive idle projects", selection: Binding(
                     get: { workspace.config.autoArchiveDays },

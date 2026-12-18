@@ -117,6 +117,14 @@ the maintainer's Apple ID and team identifier out of every downloaded copy.
   `claude --resume <id>` and the conversation that was there waits in the list in turn. A chat already
   open in a Portly terminal is shown instead, one an agent is busy in is never cut off (the chat opens
   in a session of its own), and one Claude Code runs in another terminal is greyed out.
+- **Session names** — a session starts as "Session 2" and then names itself after what is done in
+  it, in the language you speak to the agent. With one Claude terminal it takes the title Claude
+  Code gives that terminal, cut to five words. With several, a small model (`claude -p --model
+  haiku`, on this Mac, with no tools, MCP servers or settings) is asked what the conversations have
+  in common, from their titles and the last request made in each: after the first message of a
+  conversation, every five messages or so, and when the session's terminals change, never twice for
+  the same input, and with the current name to keep if it still fits. A name you type is never
+  replaced; clear it to get the automatic one back. Settings → Code → Session names turns it off.
 - **Resume notes** — quitting Portly ends the agents it runs, including one that is busy replacing
   Portly itself. A one-line note left in `~/.config/portly/resume-notes.json`, keyed by Claude
   conversation id (`{"<id>": "The new build is installed, verify it."}`), is handed to that
@@ -430,6 +438,20 @@ and pointed at in the Finder. Only `http` and `https` addresses are opened. What
 marked as downloaded, as a browser would mark it, and each time is said at the foot of the window.
 A request more than ten minutes old is not acted on. Opened files are kept a week in
 `~/Library/Caches/dev.portly.remote/shown`.
+
+Every request is also noted on the host, one JSON line each in
+`~/.cache/portly/show/history.jsonl` (cut back to its last 400 lines past one megabyte), whichever
+app it was for: Portly Remote, or a phone app that follows the same sessions through a bridge of
+its own. The transfers list in the toolbar shows the last twenty under *Shown by agents*, each
+with the project folder it came from, when, and whether it was shown here or on the phone. A click
+opens it on this Mac through the same checks as a fresh request. The host says, each time the list
+is opened, whether a file is still there and whether a server still listens on the port of one of
+its own pages; what is gone is greyed out.
+
+**Conversations running on a phone.** Such a bridge says which conversations it holds in
+`~/.cache/portly/phone/state.json` on the host. One in the middle of a turn there is marked
+*Running on the phone* in the Chats list and cannot be resumed until the turn is over, which would
+put two processes on one conversation; one that only waits there resumes as any other.
 
 The same command serves any app that shows a session: one that starts the agent with
 `PORTLY_SHOW_SPOOL` (a folder) and `PORTLY_SHOW_SESSION` (its name for the session) in its

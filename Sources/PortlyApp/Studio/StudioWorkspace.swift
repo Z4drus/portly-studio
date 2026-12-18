@@ -98,6 +98,16 @@ final class StudioWorkspace: ObservableObject {
     private var keyMonitor: Any?
     private var activityTicker: Timer?
     private var hostObservation: AnyCancellable?
+    /// Names the sessions that hold several conversations (see `SessionNaming`).
+    private lazy var namer: SessionNamer = MainActor.assumeIsolated {
+        SessionNamer(
+            subject: { [weak self] in self?.namingSubject(ofSession: $0) },
+            apply: { [weak self] sessionID, name in self?.setModelName(name, ofSession: sessionID) }
+        )
+    }
+    /// The Claude terminals each session had when the model named it. While
+    /// they are the same ones, the name is not given up for a single title.
+    private var modelNamedTerminals: [String: Set<String>] = [:]
 
     private init(store: StudioStore = StudioStore()) {
         self.store = store
@@ -384,6 +394,11 @@ final class StudioWorkspace: ObservableObject {
                 state = .working
             } else if previous == .working {
                 state = isOnScreen(paneID: id) ? .idle : .finished
+                // An agent went quiet: as near as output tells, a message
+                // was answered, and the session's name may have to follow.
+                if runtime.kind == .agent, let session = config.sessions.first(where: { $0.layout.contains(id) }) {
+                    nameSessionAfterItsConversations(session.id)
+                }
             } else if previous == .finished, isOnScreen(paneID: id) {
                 state = .idle
             }
@@ -628,8 +643,11 @@ final class StudioWorkspace: ObservableObject {
             // the sessions stay as they were, and each one attaches again
             // when it is shown. A project that has none gets its first.
             let covered = Set(config.sessions.map(\.projectID))
-            let fresh = listed.filter { !covered.contains($0) }.map { makeSession(projectID: $0, name: "Session 1") }
+            let fresh = listed.filter { !covered.contains($0) }.map {
+                makeSession(projectID: $0, name: SessionNaming.placeholder(number: 1))
+            }
             if !fresh.isEmpty { mutate { $0.sessions += fresh } }
+            nameUnnamedSessions()
             return
         }
         let respawning: [TerminalSession]
@@ -647,10 +665,13 @@ final class StudioWorkspace: ObservableObject {
                 putAwaySessionProjects[session.id] = session.projectID
                 for pane in session.panes { paneRuntimes.removeValue(forKey: pane.id)?.terminate() }
             }
-            let fresh = plan.freshSessionProjects.map { makeSession(projectID: $0, name: "Session 1") }
+            let fresh = plan.freshSessionProjects.map {
+                makeSession(projectID: $0, name: SessionNaming.placeholder(number: 1))
+            }
             mutate { $0.sessions = plan.kept + fresh }
             respawning = plan.kept
         }
+        nameUnnamedSessions()
         guard !respawning.isEmpty else { return }
         // Give the window a beat to appear before spawning shells.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -752,7 +773,7 @@ final class StudioWorkspace: ObservableObject {
     func createSession(projectID: String, kind: PaneKind? = nil) -> TerminalSession {
         let session = makeSession(
             projectID: projectID,
-            name: "Session \(sessions(for: projectID).count + 1)",
+            name: SessionNaming.placeholder(number: sessions(for: projectID).count + 1),
             pane: makePane(kind: kind ?? defaultPaneKind)
         )
         mutate {
@@ -774,10 +795,24 @@ final class StudioWorkspace: ObservableObject {
         session.panes.contains { paneRuntimes[$0.id]?.hasStarted == true }
     }
 
+    /// A name you type stays: the session is never named after its
+    /// conversations again. Confirming the name it already has changes
+    /// nothing, and a blank one hands the naming back to Portly.
     func renameSession(_ id: String, to name: String) {
+        guard let session = session(id) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        update(id) { $0.name = trimmed }
+        guard !trimmed.isEmpty else {
+            guard session.isNamedByUser else { return }
+            update(id) { $0.isNamedByUser = false }
+            nameSessionAfterItsConversations(id)
+            return
+        }
+        guard trimmed != session.name else { return }
+        update(id) {
+            $0.name = trimmed
+            $0.isNamedByUser = true
+        }
+        forgetNaming(ofSession: id)
     }
 
     func removeSession(_ id: String) {
@@ -786,7 +821,95 @@ final class StudioWorkspace: ObservableObject {
             endTerminal(pane.id, runtime: paneRuntimes.removeValue(forKey: pane.id))
         }
         mutate { $0.sessions.removeAll { $0.id == id } }
+        forgetNaming(ofSession: id)
         if activeSessionID == id { activeSessionID = nil }
+    }
+
+    // MARK: - Session names
+
+    /// The session's Claude terminals: the ones whose titles and
+    /// conversations can name it.
+    private func claudePanes(of session: TerminalSession) -> [TerminalPaneConfig] {
+        session.panes.filter { $0.kind == .agent && $0.launchCommand?.hasPrefix("claude") == true }
+    }
+
+    private func namingSource(of session: TerminalSession) -> SessionNaming.Source {
+        SessionNaming.source(topics: claudePanes(of: session).map {
+            SessionNaming.topic(ofTitle: $0.title, launchCommand: $0.launchCommand)
+        })
+    }
+
+    /// Bring the session's name up to date with what its Claude terminals
+    /// are about, unless you named it or turned this off. One conversation:
+    /// the session takes its title at once. Several: a small model is asked
+    /// what they have in common, a moment later and only when there is
+    /// something new to go by. `onlyIfUnnamed` leaves that question out for
+    /// a session that already has a name of the kind.
+    private func nameSessionAfterItsConversations(_ sessionID: String, onlyIfUnnamed: Bool = false) {
+        guard config.nameSessionsAfterConversations,
+              let session = session(sessionID), !session.isNamedByUser else { return }
+        switch namingSource(of: session) {
+        case .none:
+            return
+        case .title(let name):
+            // A terminal of a session the model named lost its title for a
+            // moment (its agent restarting, a cleared conversation): the
+            // session keeps the name of the whole.
+            if modelNamedTerminals[sessionID] == Set(claudePanes(of: session).map(\.id)) { return }
+            modelNamedTerminals.removeValue(forKey: sessionID)
+            setAutomaticName(name, ofSession: sessionID)
+        case .model:
+            if onlyIfUnnamed, !SessionNaming.isPlaceholder(session.name) { return }
+            MainActor.assumeIsolated { namer.sessionChanged(sessionID) }
+        }
+    }
+
+    /// At launch, and when the setting is turned on: every session takes the
+    /// name its terminals' titles already call for. A session the model
+    /// named in an earlier run keeps that name until something moves in it.
+    private func nameUnnamedSessions() {
+        for session in config.sessions {
+            nameSessionAfterItsConversations(session.id, onlyIfUnnamed: true)
+        }
+    }
+
+    private func setAutomaticName(_ name: String, ofSession sessionID: String) {
+        guard !name.isEmpty, let session = session(sessionID), !session.isNamedByUser, session.name != name else { return }
+        update(sessionID) { $0.name = name }
+        ProjectWindowCenter.shared.sessionWasRenamed(inProject: session.projectID)
+    }
+
+    /// The model's answer, which was asked for a while ago: the session may
+    /// have been named by hand, closed, or left with one conversation since.
+    private func setModelName(_ name: String, ofSession sessionID: String) {
+        guard namingSubject(ofSession: sessionID) != nil, let session = session(sessionID) else { return }
+        modelNamedTerminals[sessionID] = Set(claudePanes(of: session).map(\.id))
+        setAutomaticName(name, ofSession: sessionID)
+    }
+
+    private func forgetNaming(ofSession sessionID: String) {
+        modelNamedTerminals.removeValue(forKey: sessionID)
+        MainActor.assumeIsolated { namer.forget(sessionID) }
+    }
+
+    /// What the namer is given to work on; nil when the session is not, or
+    /// no longer, one for the model to name.
+    private func namingSubject(ofSession sessionID: String) -> SessionNamer.Subject? {
+        guard config.nameSessionsAfterConversations,
+              let session = session(sessionID), !session.isNamedByUser,
+              namingSource(of: session) == .model else { return nil }
+        let project = project(for: session)
+        return SessionNamer.Subject(
+            projectName: project?.name,
+            projectRoot: project?.root ?? "",
+            currentName: SessionNaming.isPlaceholder(session.name) ? nil : session.name,
+            conversations: claudePanes(of: session).map { pane in
+                SessionNaming.Conversation(
+                    id: pane.agentSessionID ?? pane.id,
+                    title: SessionNaming.topic(ofTitle: pane.title, launchCommand: pane.launchCommand)
+                )
+            }
+        )
     }
 
     func removeSessions(inProject projectID: String) {
@@ -841,10 +964,11 @@ final class StudioWorkspace: ObservableObject {
             )
             let resumed = makeSession(
                 projectID: session.projectID,
-                name: "Session \(sessions(for: session.projectID).count + 1)",
+                name: SessionNaming.placeholder(number: sessions(for: session.projectID).count + 1),
                 pane: pane
             )
             mutate { $0.sessions.append(resumed) }
+            nameSessionAfterItsConversations(resumed.id)
             touchProject(session.projectID)
             navigate(to: .session(resumed.id))
             return
@@ -856,6 +980,7 @@ final class StudioWorkspace: ObservableObject {
                 pane.title = chat.title
             }
         }
+        nameSessionAfterItsConversations(sessionID)
         touchProject(session.projectID)
         // A terminal never shown yet starts on the chat when it is; one that
         // runs restarts on it now.
@@ -1005,6 +1130,7 @@ final class StudioWorkspace: ObservableObject {
             session.focusedPaneID = layout.paneIDs.first
         }
         replace(session)
+        nameSessionAfterItsConversations(sessionID)
         if let next = session.focusedPaneID {
             DispatchQueue.main.async { self.paneRuntimes[next]?.focus() }
         }
@@ -1217,6 +1343,7 @@ final class StudioWorkspace: ObservableObject {
             self.update(sessionID) {
                 $0.layout = $0.layout.updatingPane(runtime.id) { $0.title = runtime.title }
             }
+            self.nameSessionAfterItsConversations(sessionID)
         }
         runtime.onExit = { [weak self] _ in
             self?.bump()
@@ -1334,7 +1461,9 @@ final class StudioWorkspace: ObservableObject {
 
     func updateSettings(_ change: (inout StudioConfig) -> Void) {
         let previousFont = config.fontSize
+        let namedSessions = config.nameSessionsAfterConversations
         mutate(change)
+        if config.nameSessionsAfterConversations, !namedSessions { nameUnnamedSessions() }
         if config.fontSize != previousFont {
             for session in config.sessions where session.fontSize == nil && config.projectFontSizes[session.projectID] == nil {
                 applyFontSize(config.fontSize, to: session)

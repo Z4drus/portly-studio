@@ -4,8 +4,8 @@ import Foundation
 /// prompt you sent to an agent and says which Things to-do it moves forward.
 ///
 /// It runs without tools, MCP servers, hooks or your settings, and answers in
-/// JSON checked against a schema, so all it can do is answer. Portly adds the
-/// branch itself from that answer.
+/// JSON checked against a schema, so all it can do is answer (see
+/// `HeadlessClaude`). Portly adds the branch itself from that answer.
 enum ThingsTriage {
     static let model = "sonnet"
     static let effort = "medium"
@@ -120,94 +120,37 @@ enum ThingsTriage {
     }
 
     static func arguments() -> [String] {
-        [
-            "-p",
-            "--model", model,
-            "--effort", effort,
-            "--no-session-persistence",
-            "--tools", "",
-            "--strict-mcp-config",
-            "--setting-sources", "",
-            "--system-prompt", systemPrompt,
-            "--output-format", "json",
-            "--json-schema", schema,
-        ]
+        HeadlessClaude.arguments(model: model, effort: effort, systemPrompt: systemPrompt, schema: schema)
     }
 
-    /// Claude Code as your terminal finds it.
-    static func claudeExecutable() -> URL? {
-        let fileManager = FileManager.default
-        let home = fileManager.homeDirectoryForCurrentUser.path
-        let directories = LoginEnvironment.path.split(separator: ":").map(String.init)
-            + ["\(home)/.local/bin", "\(home)/.claude/local", "/opt/homebrew/bin", "/usr/local/bin"]
-        return directories
-            .map { URL(fileURLWithPath: $0).appendingPathComponent("claude") }
-            .first { fileManager.isExecutableFile(atPath: $0.path) }
-    }
-
-    /// One run, off the main thread. The prompt goes in on stdin: it can be
-    /// long, and nothing in it ever reaches a shell.
+    /// One run, off the main thread.
     static func run(tasks: [ThingsTask], request: Request) async throws -> Verdict {
-        LoginEnvironment.ensureResolved()
-        guard let executable = claudeExecutable() else { throw Failure.claudeNotFound }
         let (text, ids) = message(tasks: tasks, request: request)
-        try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
-
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = executable
-                process.arguments = arguments()
-                process.currentDirectoryURL = workingDirectory
-                var environment = TerminalStyling.sanitized(ProcessInfo.processInfo.environment)
-                LoginEnvironment.apply(to: &environment)
-                process.environment = environment
-                let input = Pipe()
-                let output = Pipe()
-                let errors = Pipe()
-                process.standardInput = input
-                process.standardOutput = output
-                process.standardError = errors
-
-                var timedOut = false
-                let timer = DispatchWorkItem {
-                    guard process.isRunning else { return }
-                    timedOut = true
-                    process.terminate()
-                }
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: Failure.failed("Portly could not start Claude Code: \(error.localizedDescription)"))
-                    return
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-                input.fileHandleForWriting.write(Data(text.utf8))
-                try? input.fileHandleForWriting.close()
-                // Drain both pipes before waiting, or a full pipe blocks the run.
-                var errorData = Data()
-                let drainErrors = DispatchWorkItem { errorData = errors.fileHandleForReading.readDataToEndOfFile() }
-                DispatchQueue.global().async(execute: drainErrors)
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                drainErrors.wait()
-                timer.cancel()
-
-                if timedOut {
-                    continuation.resume(throwing: Failure.timedOut)
-                } else if process.terminationStatus != 0, data.isEmpty {
-                    let detail = String(decoding: errorData, as: UTF8.self)
-                    continuation.resume(throwing: Failure.failed(
-                        "The sorting agent stopped with code \(process.terminationStatus): \(ThingsBoard.excerpt(of: detail, limit: 120))"
-                    ))
-                } else {
-                    do {
-                        continuation.resume(returning: try verdict(output: data, ids: ids))
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
+        let output: Data
+        do {
+            output = try await HeadlessClaude.run(HeadlessClaude.Request(
+                model: model,
+                effort: effort,
+                systemPrompt: systemPrompt,
+                schema: schema,
+                message: text,
+                workingDirectory: workingDirectory,
+                timeout: timeout
+            ))
+        } catch let failure as HeadlessClaude.Failure {
+            switch failure {
+            case .claudeNotFound:
+                throw Failure.claudeNotFound
+            case .couldNotStart(let reason):
+                throw Failure.failed("Portly could not start Claude Code: \(reason)")
+            case .timedOut:
+                throw Failure.timedOut
+            case .stopped(let status, let errors):
+                throw Failure.failed(
+                    "The sorting agent stopped with code \(status): \(ThingsBoard.excerpt(of: errors, limit: 120))"
+                )
             }
         }
+        return try verdict(output: output, ids: ids)
     }
 }

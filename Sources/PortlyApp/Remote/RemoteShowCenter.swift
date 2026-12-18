@@ -22,6 +22,12 @@ final class RemoteShowCenter: ObservableObject {
     static let shared = RemoteShowCenter()
 
     @Published private(set) var notice: HostNotice?
+    /// What agents on the host showed lately, here or on a phone, as the
+    /// host last listed it; nil until it was asked once.
+    @Published private(set) var history: ShowHistory.Listing?
+    @Published private(set) var isLoadingHistory = false
+    /// Why the host could not list it, the last time it was asked.
+    @Published private(set) var historyFailure: RemoteFailure?
 
     /// Requests already taken in this run: the host lists one until its
     /// answer is written, which a slow link may delay past the next look.
@@ -123,14 +129,18 @@ final class RemoteShowCenter: ObservableObject {
     private static let deviceName = Host.current().localizedName ?? "the user's Mac"
     private var deviceName: String { Self.deviceName }
 
-    private func perform(_ request: ShowRequest) async {
+    /// `answersHost` is false for a request made on this Mac out of the
+    /// journal: no command on the host waits to hear what became of it.
+    private func perform(_ request: ShowRequest, answersHost: Bool = true) async {
         let action = ShowRequest.Action(rawValue: request.action) ?? .open
-        _ = await host.run(
-            script: RemoteShowScripts.answer,
-            arguments: [request.id, "claimed"],
-            input: Data("Taken by Portly Remote on \(deviceName); still on its way.".utf8),
-            timeout: 15
-        )
+        if answersHost {
+            _ = await host.run(
+                script: RemoteShowScripts.answer,
+                arguments: [request.id, "claimed"],
+                input: Data("Taken by Portly Remote on \(deviceName); still on its way.".utf8),
+                timeout: 15
+            )
+        }
 
         var shown: [String] = []
         var problems: [String] = []
@@ -157,12 +167,47 @@ final class RemoteShowCenter: ObservableObject {
         }
 
         if !landed.isEmpty { present(landed, action: action) }
-        let place = action == .download ? "In the Downloads of \(deviceName)" : "Shown on \(deviceName)"
-        let status = shown.isEmpty ? "failed" : "done"
-        var message = shown.isEmpty ? "" : "\(place): \(shown.joined(separator: ", "))."
-        if !problems.isEmpty { message += (message.isEmpty ? "" : " ") + "Not shown: \(problems.joined(separator: "; "))." }
-        _ = await host.run(script: RemoteShowScripts.answer, arguments: [request.id, status], input: Data(message.utf8), timeout: 15)
+        if answersHost {
+            let place = action == .download ? "In the Downloads of \(deviceName)" : "Shown on \(deviceName)"
+            let status = shown.isEmpty ? "failed" : "done"
+            var message = shown.isEmpty ? "" : "\(place): \(shown.joined(separator: ", "))."
+            if !problems.isEmpty { message += (message.isEmpty ? "" : " ") + "Not shown: \(problems.joined(separator: "; "))." }
+            _ = await host.run(script: RemoteShowScripts.answer, arguments: [request.id, status], input: Data(message.utf8), timeout: 15)
+        }
         say(shown: shown, problems: problems, landed: landed, action: action)
+    }
+
+    // MARK: What was shown before
+
+    /// Asks the host for its journal again. The list on screen stays until
+    /// the answer is in.
+    func loadHistory() async {
+        guard host.isConfigured, !isLoadingHistory else { return }
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
+        switch await ShowHistory.list(on: host) {
+        case .success(let listing):
+            history = listing
+            historyFailure = nil
+        case .failure(let failure):
+            historyFailure = failure
+        }
+    }
+
+    /// Opens here what an entry of the journal names, whichever device it
+    /// was first shown on. It is the user asking, on this Mac, so the switch
+    /// that lets the host show things by itself is not consulted; what the
+    /// entry says is still the host's word, and is checked as any request is.
+    func showAgain(_ entry: ShownEntry) {
+        let request = entry.request(
+            id: "again-" + UUID().uuidString.prefix(8).lowercased(),
+            hostNow: history?.now ?? entry.createdAt
+        )
+        if let problem = request.problem(hostNow: request.createdAt) {
+            say(shown: [], problems: [problem], landed: [], action: .open)
+            return
+        }
+        Task { await perform(request, answersHost: false) }
     }
 
     /// What the answer says of one item, so the agent knows what the user
