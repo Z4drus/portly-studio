@@ -391,6 +391,12 @@ final class RemoteHost: ObservableObject {
     @Published private(set) var hasTmux = true
     /// The terminals the host keeps running, by session name.
     @Published private(set) var sessions: [String: RemoteSessionInfo] = [:]
+    /// What Claude Code says of the conversation held in each of those
+    /// terminals, by session name. A terminal without one is not listed.
+    private(set) var agentStatuses: [String: AgentStatus] = [:]
+    /// Until when the host is asked often because something was just sent to
+    /// an agent there, whose answer to it is news.
+    private var expectingActivityUntil: Date?
     /// When the host last answered.
     @Published private(set) var lastAnswer: Date?
     /// True when the host answers, but much later than it can: a train, a
@@ -404,8 +410,9 @@ final class RemoteHost: ObservableObject {
 
     /// How often the host is asked how it is.
     static let pollInterval: TimeInterval = 6
-    /// And how often while an agent works there and may ask this Mac to
-    /// show something: a picture that opens six seconds late feels broken.
+    /// And how often while an agent works there: it may ask this Mac to show
+    /// something, and a picture that opens six seconds late feels broken; it
+    /// may finish, and a mark that says so six seconds late feels wrong.
     static let attentivePollInterval: TimeInterval = 2
     /// Says whether an agent is at work in one of this app's terminals.
     var agentsAreWorking: () -> Bool = { false }
@@ -490,9 +497,22 @@ final class RemoteHost: ObservableObject {
 
     private func tick() {
         let elapsed = lastPollAt.map { Date().timeIntervalSince($0) }
-        let attentive = settings.showsFromHost && agentsAreWorking()
-        if Self.isPollDue(sinceLast: elapsed, attentive: attentive) { poll() }
+        let expecting = expectingActivityUntil.map { Date() < $0 } ?? false
+        if Self.isPollDue(sinceLast: elapsed, attentive: expecting || agentsAreWorking()) { poll() }
     }
+
+    /// A line was just sent to a terminal of the host. If an agent reads it,
+    /// it starts to work: ask soon, and often for a while, so that the mark
+    /// of its session follows without waiting for the slow rhythm.
+    func expectActivity() {
+        let alreadyExpecting = expectingActivityUntil.map { Date() < $0 } ?? false
+        expectingActivityUntil = Date().addingTimeInterval(Self.pollInterval * 2)
+        guard !alreadyExpecting else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.submissionDelay) { [weak self] in self?.poll() }
+    }
+
+    /// How long Claude Code takes to say it is busy once a prompt reached it.
+    private static let submissionDelay: TimeInterval = 0.7
 
     /// Ask now rather than at the next tick: a pane just lost its link, or
     /// the user pressed Retry.
@@ -534,7 +554,7 @@ final class RemoteHost: ObservableObject {
     if command -v tmux >/dev/null 2>&1; then printf 'tmux\t1\n'; else printf 'tmux\t0\n'; fi
     tmux -L portly list-sessions -F 'session\#t#{session_name}\#t#{session_activity}\#t#{session_attached}' 2>/dev/null
 
-    """# + RemoteShowScripts.pendingLines + "\nexit 0\n"
+    """# + AgentSignals.hostScript + "\n" + RemoteShowScripts.pendingLines + "\nexit 0\n"
 
     private func poll() {
         guard settings.isConfigured, !polling, !renewingLink else { return }
@@ -577,6 +597,7 @@ final class RemoteHost: ObservableObject {
         if homeDirectory != parsed.home { homeDirectory = parsed.home }
         if hasTmux != parsed.hasTmux { hasTmux = parsed.hasTmux }
         if sessions != parsed.sessions { sessions = parsed.sessions }
+        agentStatuses = parsed.agentStatuses
         slowLink.record(answer: took)
         if linkIsSlow != slowLink.isSlow { linkIsSlow = slowLink.isSlow }
         lastAnswer = Date()
@@ -616,6 +637,8 @@ final class RemoteHost: ObservableObject {
         var home: String?
         var hasTmux = true
         var sessions: [String: RemoteSessionInfo] = [:]
+        /// What Claude Code says in each terminal where it runs, by session name.
+        var agentStatuses: [String: AgentStatus] = [:]
         /// The host's clock when it answered, in seconds.
         var now: TimeInterval?
         /// What agents there asked this Mac to show, not answered yet.
@@ -634,6 +657,10 @@ final class RemoteHost: ObservableObject {
             case "tmux" where fields.count >= 2: answer.hasTmux = fields[1] == "1"
             case "session" where fields.count >= 4:
                 raw.append((fields[1], TimeInterval(fields[2]) ?? 0, Int(fields[3]) ?? 0))
+            case "claude":
+                if let entry = AgentSignals.hostEntry(fields: fields) {
+                    answer.agentStatuses[entry.terminal] = AgentSignals.strongest(answer.agentStatuses[entry.terminal], entry.status)
+                }
             case "show" where fields.count >= 2:
                 if let request = Data(base64Encoded: fields[1]).flatMap(ShowRequest.decode) {
                     answer.showRequests.append(request)

@@ -121,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageCenter.shared.start(showingNotch: !PortlyVariant.current.isRemote)
         if PortlyVariant.current.isRemote {
             RemoteShowCenter.clearOldShownFiles()
-            RemoteHost.shared.agentsAreWorking = { StudioWorkspace.shared.workingPaneCount() > 0 }
+            RemoteHost.shared.agentsAreWorking = { StudioWorkspace.shared.hasWorkingTerminal }
             RemoteHost.shared.start()
         }
         // Talvo, when a device token was saved on this Mac.

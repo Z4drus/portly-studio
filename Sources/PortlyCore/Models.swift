@@ -396,8 +396,11 @@ public struct ProjectStatus: Codable, Identifiable, Hashable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        icon = try container.decode(String.self, forKey: .icon)
-        color = try container.decode(String.self, forKey: .color)
+        // A Portly without an interface (Portly Mini, on a host that has no
+        // screen) reports neither: this command line must still read its
+        // status, since its control port may be the one that answers here.
+        icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? Project.defaultIcon
+        color = try container.decodeIfPresent(String.self, forKey: .color) ?? "#8E8E93"
         root = try container.decode(String.self, forKey: .root)
         servers = try container.decode([ServerStatus].self, forKey: .servers)
         memoryLimitMode = try container.decodeIfPresent(MemoryLimitMode.self, forKey: .memoryLimitMode) ?? .inherit

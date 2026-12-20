@@ -315,17 +315,21 @@ private struct ProjectRail: View {
             .accessibilityLabel(project.name)
     }
 
-    /// News from a session you are not looking at: a spinner while one
-    /// works, a dot once one has finished.
+    /// News from a session you are not looking at: a red dot while one
+    /// waits for your answer, the glyph while one works, a dot once one has
+    /// finished.
     @ViewBuilder
     private var codeBadge: some View {
         let sessions = workspace.sessions(for: project.id)
         let states = sessions.map { workspace.activity(for: $0) }
-        if model.space != .code, states.contains(.working) {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.6)
-                .frame(width: 8, height: 8)
+        if model.space != .code, states.contains(.waiting) {
+            Circle()
+                .fill(ActivityDot.waiting)
+                .frame(width: 6, height: 6)
+                .accessibilityLabel("A session waits for your answer")
+        } else if model.space != .code, states.contains(.working) {
+            WorkGlyph(side: 10)
+                .accessibilityElement()
                 .accessibilityLabel("A session is working")
         } else if model.space != .code, states.contains(.finished) {
             Circle()

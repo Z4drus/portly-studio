@@ -111,4 +111,17 @@ final class CoreModelTests: XCTestCase {
         XCTAssertEqual(ServerRuntime.normalizedProcessExitCode(15), 143)
         XCTAssertNil(ServerRuntime.normalizedProcessExitCode(nil))
     }
+
+    /// Portly Mini, the Portly of a host without a screen, has no icon and
+    /// no color to report: its status must still be read.
+    func testAStatusWithoutIconOrColorIsRead() throws {
+        let json = #"""
+        {"apiPort":7737,"version":"0.1.0","temporaryJobs":[],"projects":[
+          {"id":"prj_1","name":"site","root":"/srv/site","memoryLimitMode":"inherit","servers":[]}
+        ]}
+        """#
+        let status = try PortlyAPI.decoder().decode(PortlyStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.projects.map(\.name), ["site"])
+        XCTAssertEqual(status.projects.first?.icon, Project.defaultIcon)
+    }
 }

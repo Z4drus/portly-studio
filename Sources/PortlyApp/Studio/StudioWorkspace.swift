@@ -31,10 +31,14 @@ enum StudioCommand: Equatable {
 /// What a pane is up to, as far as the sidebar can tell from its output.
 enum PaneActivity: Equatable {
     case idle
-    /// Output within the last few seconds: the agent (or a command) is busy.
+    /// At work: Claude Code says so, or, for anything else that runs in a
+    /// terminal, output has been streaming for the last few seconds.
     case working
-    /// Was working, went quiet, and nobody has looked at the session since.
+    /// Was working, stopped, and nobody has looked at the session since.
     case finished
+    /// Claude Code stopped on a question or a permission request, in a
+    /// session nobody is looking at: it waits for you.
+    case waiting
 }
 
 /// Owns every coding session and terminal pane in the app.
@@ -95,6 +99,14 @@ final class StudioWorkspace: ObservableObject {
 
     private var keyMonitor: Any?
     private var activityTicker: Timer?
+    /// What Claude Code says of the conversations in this Mac's terminals,
+    /// by terminal, as last read (see `AgentSignals`).
+    private var localAgentStatuses: [String: AgentStatus] = [:]
+    private var readingAgentStatuses = false
+    /// The terminals whose mark was last set on Claude Code's word rather
+    /// than on what they printed.
+    private var terminalsOnClaudesWord: Set<String> = []
+    private let agentStatusQueue = DispatchQueue(label: "dev.portly.agent-signals", qos: .utility)
     private var hostObservation: AnyCancellable?
     /// Names the sessions that hold several conversations (see `SessionNaming`).
     private lazy var namer: SessionNamer = MainActor.assumeIsolated {
@@ -355,7 +367,7 @@ final class StudioWorkspace: ObservableObject {
 
     private func isWorking(projectID: String, now: Date) -> Bool {
         paneRuntimes.values.contains {
-            $0.projectID == projectID && $0.isProducingOutput(within: KeepAwake.workingWindow, now: now)
+            $0.projectID == projectID && isWorking($0, now: now)
         }
     }
 
@@ -382,41 +394,103 @@ final class StudioWorkspace: ObservableObject {
     }
 
     private func evaluateActivity(now: Date = Date()) {
+        readLocalAgentStatuses()
+        let runtimes = paneRuntimes.merging(tabRuntimes, uniquingKeysWith: { first, _ in first })
         var next = paneActivity
-        var changed = false
-        for (id, runtime) in paneRuntimes.merging(tabRuntimes, uniquingKeysWith: { first, _ in first }) {
-            let working = runtime.isProducingOutput(within: KeepAwake.workingWindow, now: now)
+        var tracked = Set(runtimes.keys)
+        // A terminal of the host that was not opened in this run is followed
+        // too, through what Claude Code says there.
+        if PortlyVariant.current.isRemote {
+            tracked.formUnion(knownTerminalIDs.filter { agentStatus(forPane: $0) != nil })
+        }
+        for id in tracked {
             let previous = paneActivity[id] ?? .idle
-            var state = previous
-            if working {
-                state = .working
-            } else if previous == .working {
-                state = isOnScreen(paneID: id) ? .idle : .finished
-                // An agent went quiet: as near as output tells, a message
-                // was answered, and the session's name may have to follow.
-                if runtime.kind == .agent, let session = config.sessions.first(where: { $0.layout.contains(id) }) {
-                    nameSessionAfterItsConversations(session.id)
-                }
-            } else if previous == .finished, isOnScreen(paneID: id) {
-                state = .idle
+            let runtime = runtimes[id]
+            guard let working = isWorking(paneID: id, runtime: runtime, previous: previous, now: now) else { continue }
+            let waiting = agentStatus(forPane: id) == .waiting
+            var state = previous.following(working: working, waiting: waiting, onScreen: isOnScreen(paneID: id))
+            // Claude Code just started to speak for this terminal, and says
+            // it is not at work: the work guessed from what it printed while
+            // starting was no work, and leaves no mark behind.
+            let onClaudesWord = agentStatus(forPane: id) != nil
+            if onClaudesWord, !terminalsOnClaudesWord.contains(id), previous == .working, !working, !waiting { state = .idle }
+            if onClaudesWord { terminalsOnClaudesWord.insert(id) } else { terminalsOnClaudesWord.remove(id) }
+            if previous == .working, !working, state != .idle || isOnScreen(paneID: id), runtime?.kind == .agent,
+               let session = config.sessions.first(where: { $0.layout.contains(id) }) {
+                // An agent stopped: a message was answered, and the
+                // session's name may have to follow.
+                nameSessionAfterItsConversations(session.id)
             }
-            if state != previous {
-                next[id] = state
-                changed = true
-            }
-            if working, runtime.projectID != Self.terminalWorkspaceProjectID {
-                touchProject(runtime.projectID, now: now)
+            if state != previous { next[id] = state }
+            if working, let projectID = runtime?.projectID ?? config.sessions.first(where: { $0.layout.contains(id) })?.projectID,
+               projectID != Self.terminalWorkspaceProjectID {
+                touchProject(projectID, now: now)
             }
         }
-        for id in next.keys where paneRuntimes[id] == nil && tabRuntimes[id] == nil {
+        for id in next.keys where !tracked.contains(id) {
             next.removeValue(forKey: id)
-            changed = true
         }
-        if changed { paneActivity = next }
+        terminalsOnClaudesWord.formIntersection(tracked)
+        if next != paneActivity { paneActivity = next }
         autoArchiveCountdown -= 1
         if autoArchiveCountdown <= 0 {
             autoArchiveCountdown = 60
             if preparedSidebar { autoArchiveIdleProjects(now: now) }
+        }
+    }
+
+    /// Every terminal the workspace knows of, opened in this run or not.
+    private var knownTerminalIDs: [String] {
+        config.sessions.flatMap { $0.panes.map(\.id) } + config.terminalTabs.map(\.id)
+    }
+
+    /// What Claude Code says of the conversation held in a terminal, or nil
+    /// when none is held there (or Claude Code does not say).
+    func agentStatus(forPane paneID: String) -> AgentStatus? {
+        PortlyVariant.current.isRemote
+            ? RemoteHost.shared.agentStatuses[RemotePane.sessionName(for: paneID)]
+            : localAgentStatuses[paneID]
+    }
+
+    /// Whether a terminal is at work, or nil when that cannot be told right
+    /// now and its mark must stay as it is.
+    ///
+    /// Claude Code's own word settles it. Without it, output is all there is
+    /// to go by, and output heard during a repaint, or too soon after one to
+    /// tell work that goes on from work that stopped, settles nothing.
+    private func isWorking(paneID: String, runtime: TerminalPaneRuntime?, previous: PaneActivity, now: Date) -> Bool? {
+        if let status = agentStatus(forPane: paneID) { return status == .busy }
+        guard let runtime else { return nil }
+        if previous == .working, !runtime.hasActivitySettled(now: now) { return nil }
+        return runtime.isProducingOutput(within: KeepAwake.workingWindow, now: now)
+    }
+
+    /// Whether the terminal is at work, as far as can be told now.
+    private func isWorking(_ runtime: TerminalPaneRuntime, now: Date) -> Bool {
+        isWorking(paneID: runtime.id, runtime: runtime, previous: paneActivity[runtime.id] ?? .idle, now: now)
+            ?? (paneActivity[runtime.id] == .working)
+    }
+
+    /// Read again what Claude Code says of this Mac's conversations. Off the
+    /// main thread; the answer serves the next evaluation, a second later.
+    private func readLocalAgentStatuses() {
+        guard !PortlyVariant.current.isRemote, !readingAgentStatuses else { return }
+        let runtimes = Array(paneRuntimes.values) + Array(tabRuntimes.values)
+        let shells = Dictionary(
+            runtimes.compactMap { runtime in runtime.shellPID.map { ($0, runtime.id) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        guard !shells.isEmpty else {
+            localAgentStatuses = [:]
+            return
+        }
+        readingAgentStatuses = true
+        agentStatusQueue.async { [weak self] in
+            let statuses = AgentSignals.local(shells: shells)
+            DispatchQueue.main.async {
+                self?.readingAgentStatuses = false
+                self?.localAgentStatuses = statuses
+            }
         }
     }
 
@@ -431,9 +505,11 @@ final class StudioWorkspace: ObservableObject {
 
     func activity(for paneID: String) -> PaneActivity {
         if let known = paneActivity[paneID], known != .idle { return known }
-        // A remote terminal not attached in this run still works on its
-        // host: the host's own account of its last output stands in.
+        // A terminal of the host not attached in this run, in which Claude
+        // Code does not run: the host's own account of its last output
+        // stands in.
         if PortlyVariant.current.isRemote, paneRuntimes[paneID]?.isRunning != true,
+           agentStatus(forPane: paneID) == nil,
            let info = RemoteHost.shared.sessions[RemotePane.sessionName(for: paneID)],
            info.idleSeconds < Self.remoteWorkingWindow {
             return .working
@@ -445,22 +521,29 @@ final class StudioWorkspace: ObservableObject {
     /// last asked, for it to count as working.
     static let remoteWorkingWindow: TimeInterval = 5
 
-    /// Working beats finished beats idle, across the session's panes.
+    /// Waiting for you beats working beats finished beats idle, across the
+    /// session's panes.
     func activity(for session: TerminalSession) -> PaneActivity {
         let states = session.panes.map { activity(for: $0.id) }
+        if states.contains(.waiting) { return .waiting }
         if states.contains(.working) { return .working }
         if states.contains(.finished) { return .finished }
         return .idle
     }
 
-    /// Panes (sessions and quick terminals) with output in the last few seconds.
-    /// `agentsOnly` leaves out shells and quick terminals, whose output can
-    /// be a log that never stops.
+    /// Whether any terminal is at work, opened in this run or only known
+    /// through what the host says of it.
+    var hasWorkingTerminal: Bool {
+        paneActivity.values.contains(.working) || workingPaneCount() > 0
+    }
+
+    /// Panes (sessions and quick terminals) at work. `agentsOnly` leaves out
+    /// shells and quick terminals, whose output can be a log that never stops.
     func workingPaneCount(now: Date = Date(), agentsOnly: Bool = false) -> Int {
         let all = agentsOnly
             ? paneRuntimes.values.filter { $0.kind == .agent }
             : Array(paneRuntimes.values) + Array(quickRuntimes.values) + Array(tabRuntimes.values)
-        return all.filter { $0.isProducingOutput(within: KeepAwake.workingWindow, now: now) }.count
+        return all.filter { isWorking($0, now: now) }.count
     }
 
     // MARK: - Free terminal

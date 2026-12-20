@@ -214,8 +214,14 @@ the maintainer's Apple ID and team identifier out of every downloaded copy.
   the Mac is sent to sleep once they are done. It also lets go after 90 s offline, under 10 %
   battery, and always on quit. The first activation asks for your password once to install a sudo
   rule limited to those two `pmset` commands.
-- **Activity** — a spinner next to a session while any of its terminals produces output, a dot once
-  it went quiet and you have not looked yet. Claude Code's animated title glyph is stripped.
+- **Activity** — next to a session, the glyph of Claude Code's own spinner (`· ✢ ✳ ✶ ✻ ✽`, flowing
+  from one into the next, in Claude's orange) while one of its terminals works, a blue dot once it
+  has finished and you have not looked yet, a red dot for as long as Claude Code has stopped on a
+  question or a permission request there and waits for you. Where Claude Code runs, its own word is taken
+  (`~/.claude/sessions`: busy, waiting for you, idle, read on the host by Portly Remote), so a
+  screen drawn again after a resize or a reconnection never passes for work. Anything else is heard
+  through its output, which has to stream for several seconds to count. Claude Code's animated
+  title glyph is stripped.
 - **Things to-dos** — a narrow panel floating over the right of the window (⌥⌘T, or *Things To-dos*
   in the menu of the round buttons), so opening it never resizes a terminal; drag its left edge to widen it,
   double-click that edge for the usual width. It lists the open to-dos of one Things 3 area,

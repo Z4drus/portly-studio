@@ -102,7 +102,10 @@ enum RemotePromptDelivery {
             input: Data(body(of: prompt).utf8),
             timeout: 25
         )
-        return outcome(of: result)
+        let outcome = outcome(of: result)
+        // The agent has its prompt: it is about to work.
+        if case .delivered = outcome { DispatchQueue.main.async { host.expectActivity() } }
+        return outcome
     }
 }
 

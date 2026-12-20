@@ -380,19 +380,18 @@ private struct TerminalTabButton: View {
     private var statusIndicator: some View {
         switch activity {
         case .working:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
-                .frame(width: 10, height: 10)
+            WorkGlyph()
                 .transition(.opacity)
+                .accessibilityElement()
                 .accessibilityLabel("Working")
         case .finished:
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: Color.accentColor.opacity(0.5), radius: 3)
-                .transition(.opacity.combined(with: .scale(scale: 0.4)))
-                .accessibilityLabel("Finished, not seen yet")
+            ActivityDot(color: ActivityDot.finished)
+                .accessibilityElement()
+                .accessibilityLabel(PaneActivity.finished.spokenValue)
+        case .waiting:
+            ActivityDot(color: ActivityDot.waiting)
+                .accessibilityElement()
+                .accessibilityLabel(PaneActivity.waiting.spokenValue)
         case .idle:
             if hasExited {
                 Circle()

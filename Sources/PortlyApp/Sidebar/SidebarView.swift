@@ -432,10 +432,7 @@ struct SidebarView: View {
             HStack(spacing: 5) {
                 NucleoIconView(.terminal, size: 11)
                 if workspace.isTerminalWorkspaceWorking {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.7)
-                        .frame(width: 9, height: 9)
+                    WorkGlyph(side: 10)
                         .transition(.opacity)
                 } else if count > 0 {
                     Text("\(count)")
@@ -547,7 +544,7 @@ private struct SidebarSessionRow: View {
             .help(number.map { "\(session.name) (⌘\($0))" } ?? session.name)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(session.name) session")
-            .accessibilityValue(activity == .working ? "Working" : activity == .finished ? "Finished, not seen yet" : "")
+            .accessibilityValue(activity.spokenValue)
             .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : [.isButton])
             .accessibilityAction(.default, onSelect)
             .accessibilityAction(named: "Close session", onClose)
@@ -555,7 +552,7 @@ private struct SidebarSessionRow: View {
     }
 
     private var nameInk: Color {
-        SidebarTheme.ink.opacity(isActive ? 1 : activity == .finished ? 0.9 : 0.66)
+        SidebarTheme.ink.opacity(isActive ? 1 : activity == .finished || activity == .waiting ? 0.9 : 0.66)
     }
 
     private var row: some View {
@@ -628,25 +625,19 @@ private struct SidebarSessionRow: View {
         if NSApp.currentEvent?.clickCount == 2 { beginRename() }
     }
 
-    /// A spinner while the agent works; a dot once it has finished and you
-    /// have not looked yet. Nothing when there is nothing to tell.
+    /// The glyph while the agent works; a blue dot once it has finished and
+    /// you have not looked yet, a red one while it waits for your answer.
+    /// Nothing when there is nothing to tell.
     @ViewBuilder
     private func activityMark(_ activity: PaneActivity) -> some View {
         switch activity {
         case .working:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
-                .frame(width: 10, height: 10)
+            WorkGlyph()
                 .transition(.opacity)
-                .accessibilityHidden(true)
         case .finished:
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: Color.accentColor.opacity(0.5), radius: 3)
-                .transition(.opacity.combined(with: .scale(scale: 0.4)))
-                .accessibilityHidden(true)
+            ActivityDot(color: ActivityDot.finished)
+        case .waiting:
+            ActivityDot(color: ActivityDot.waiting)
         case .idle:
             EmptyView()
         }

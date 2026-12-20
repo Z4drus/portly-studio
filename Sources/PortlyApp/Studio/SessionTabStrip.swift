@@ -184,7 +184,7 @@ private struct SessionTabButton: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(session.name) session")
-        .accessibilityValue(activity == .working ? "Working" : activity == .finished ? "Finished" : "")
+        .accessibilityValue(activity.spokenValue)
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .accessibilityAction { model.selectSession(session.id) }
         .accessibilityAction(named: "Close session") { model.closeSession(session.id) }
@@ -239,19 +239,12 @@ private struct SessionTabButton: View {
     private var statusIndicator: some View {
         switch activity {
         case .working:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.8)
-                .frame(width: 10, height: 10)
+            WorkGlyph()
                 .transition(.opacity)
-                .accessibilityHidden(true)
         case .finished:
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: Color.accentColor.opacity(0.5), radius: 3)
-                .transition(.opacity.combined(with: .scale(scale: 0.4)))
-                .accessibilityHidden(true)
+            ActivityDot(color: ActivityDot.finished)
+        case .waiting:
+            ActivityDot(color: ActivityDot.waiting)
         case .idle:
             EmptyView()
         }

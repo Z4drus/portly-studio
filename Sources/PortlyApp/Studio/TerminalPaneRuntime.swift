@@ -263,15 +263,14 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
     /// drawn its first screen: the pane shows a launch screen instead of the
     /// shell prompt and the command being typed into it.
     @Published private(set) var isLaunching = false
-    /// Timestamps of the last output chunks. A working agent streams dozens
-    /// per second; an idle one refreshes a status line now and then.
+    /// The seconds in which output arrived lately. A working agent streams
+    /// without a pause; an idle one refreshes a status line now and then, and
+    /// repaints its whole screen in one burst when its window changes size.
     ///
     /// Deliberately not `@Published`: output arrives dozens of times a second,
     /// and publishing each chunk redrew the pane chrome at that rate. Activity
     /// is read from here once a second by `StudioWorkspace`.
-    private var recentOutput: [Date] = []
-    private static let recentOutputCapacity = 24
-    private static let workingChunkThreshold = 4
+    private var outputPulse = OutputPulse()
 
     /// Fires when the view becomes first responder, so the session can track
     /// which pane keyboard shortcuts act on.
@@ -407,17 +406,35 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         if hasFocus { hasFocus = false }
     }
 
+    /// Output from now on says nothing about work, for at least `seconds`:
+    /// the terminal is about to print for a reason of its own (a start, an
+    /// attachment, a new size). A longer silence already asked for stands.
     func muteActivity(for seconds: TimeInterval) {
-        activityMutedUntil = Date().addingTimeInterval(seconds)
+        let until = Date().addingTimeInterval(seconds)
+        if activityMutedUntil.map({ $0 < until }) ?? true { activityMutedUntil = until }
     }
 
-    /// True when output has been *streaming* recently: several chunks inside
-    /// the window, past the startup noise. One stray refresh does not count.
+    /// Whether output is being left out of account at `now`.
+    func isActivityMuted(now: Date = Date()) -> Bool {
+        activityMutedUntil.map { now < $0 } ?? false
+    }
+
+    /// How long after a silence the output heard is still too short a story
+    /// to tell work that went on from work that stopped.
+    static let activitySettling: TimeInterval = 5
+
+    /// Whether the silence, and the time output needs to tell a story again,
+    /// are both over.
+    func hasActivitySettled(now: Date = Date()) -> Bool {
+        activityMutedUntil.map { now >= $0.addingTimeInterval(Self.activitySettling) } ?? true
+    }
+
+    /// True when output has been *streaming* lately: in several of the last
+    /// seconds, past the startup noise. A stray refresh or a single repaint,
+    /// however large, does not count.
     func isProducingOutput(within window: TimeInterval, now: Date = Date()) -> Bool {
-        guard isRunning else { return false }
-        if let activityMutedUntil, now < activityMutedUntil { return false }
-        let recent = recentOutput.filter { now.timeIntervalSince($0) < window }
-        return recent.count >= Self.workingChunkThreshold
+        guard isRunning, !isActivityMuted(now: now) else { return false }
+        return outputPulse.isStreaming(within: window, now: now)
     }
 
     /// Wipe the terminal and start over with a fresh shell (and a fresh agent
@@ -544,8 +561,7 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         // Attaching repaints the whole screen: that is not the agent working.
         // The mute outlasts the window activity is read over, or the repaint
         // would count the moment the mute ends.
-        let quiet = KeepAwake.workingWindow + 4
-        if activityMutedUntil.map({ $0 < Date().addingTimeInterval(quiet) }) ?? true { muteActivity(for: quiet) }
+        muteActivity(for: KeepAwake.workingWindow + 4)
         // A link coming back shows the screen it left; only a first visit
         // waits behind the launch screen for the agent to draw.
         if kind == .agent, target.launch != nil, remoteLink == .connected { beginLaunchScreen() }
@@ -603,6 +619,8 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         case .pass:
             process.send(data: data)
             if !TerminalReports.isReport(data) { awaitEcho() }
+            // A line was entered: if an agent reads it, it is about to work.
+            if data.contains(13) { RemoteHost.shared.expectActivity() }
         case .held, .dropped:
             break
         }
@@ -986,10 +1004,9 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
             self.view?.feed(byteArray: slice)
             if self.remote != nil { self.remoteOutputArrived(slice) }
             if case .lost = self.remoteLink, self.isRunning { self.remoteLink = .connected }
-            self.recentOutput.append(Date())
-            if self.recentOutput.count > Self.recentOutputCapacity {
-                self.recentOutput.removeFirst(self.recentOutput.count - Self.recentOutputCapacity)
-            }
+            // What is printed during a silence is the repaint it was asked for.
+            let now = Date()
+            if !self.isActivityMuted(now: now) { self.outputPulse.record(at: now) }
             if self.isLaunching {
                 self.launchBytes += slice.count
                 self.scheduleLaunchQuietCheck(after: AgentLaunchGate.quietInterval)
@@ -1013,6 +1030,10 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
         }
     }
 
+    /// How long a new size keeps output out of account: the time a full
+    /// repaint takes to arrive, even from a host that is far away.
+    private static let resizeQuiet: TimeInterval = 3
+
     func getWindowSize() -> winsize {
         guard let view else {
             return winsize(ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0)
@@ -1034,6 +1055,9 @@ final class TerminalPaneRuntime: NSObject, ObservableObject, LocalProcessDelegat
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         guard let process, process.running, process.childfd >= 0 else { return }
+        // Whatever runs in the terminal draws its screen again at the new
+        // size: that is the window moving, not an agent at work.
+        muteActivity(for: Self.resizeQuiet)
         var size = winsize(ws_row: UInt16(newRows), ws_col: UInt16(newCols), ws_xpixel: 0, ws_ypixel: 0)
         _ = ioctl(process.childfd, TIOCSWINSZ, &size)
     }
