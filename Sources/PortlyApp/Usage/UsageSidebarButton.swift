@@ -1,93 +1,72 @@
 import AppKit
 import SwiftUI
 
-/// The AI usage readout at the foot of the sidebar, just above Resources.
-///
-/// Collapsed it is one row: a mini ring per tracked assistant, so "which one
-/// still has room" is answered without opening anything. Opened, each
-/// assistant lists its limit windows with a bar and its reset time — the same
-/// facts the notch's tooltip shows, on Portly's own surface.
-struct UsageSidebarSection: View {
+/// AI usage at the foot of the sidebar: one small button holding a mini ring
+/// per tracked assistant, so "which one still has room" is answered without
+/// opening anything. A click opens the detail above it: each assistant's
+/// limit windows with a bar and its reset time, the same facts the notch's
+/// tooltip shows.
+struct UsageSidebarButton: View {
     @ObservedObject private var center = UsageCenter.shared
-    @ObservedObject private var store: UsageStore
     @ObservedObject private var preferences: UsagePreferences
-    @AppStorage("usage.sidebarExpanded") private var expanded = false
-    @State private var now = Date()
-
-    /// Keeps "Resets in N min" honest while the section sits open.
-    private static let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+    @State private var showsDetail = false
 
     init() {
-        let center = UsageCenter.shared
-        _store = ObservedObject(wrappedValue: center.store)
-        _preferences = ObservedObject(wrappedValue: center.preferences)
+        _preferences = ObservedObject(wrappedValue: UsageCenter.shared.preferences)
     }
 
     var body: some View {
         if preferences.showInSidebar, !center.displaySnapshots.isEmpty {
-            VStack(spacing: 0) {
-                header
-                if expanded {
-                    VStack(spacing: 10) {
-                        ForEach(center.displaySnapshots) { snapshot in
-                            ProviderUsageRow(
-                                snapshot: snapshot,
-                                activity: center.activity(for: snapshot.id),
-                                isRefreshing: store.refreshing.contains(snapshot.id),
-                                now: now
-                            ) {
-                                center.refresh(providerID: snapshot.id)
-                            }
-                        }
-                        footer
+            SidebarFootButton(isOn: showsDetail, help: "AI usage: the limits of the assistants you track") {
+                showsDetail.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    ForEach(center.displaySnapshots.prefix(4)) { snapshot in
+                        MiniUsageRing(snapshot: snapshot, size: 13)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+            .popover(isPresented: $showsDetail, arrowEdge: .top) {
+                UsageDetail()
             }
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .animation(Motion.state, value: expanded)
             .animation(Motion.state, value: center.displaySnapshots.map(\.id))
-            .onReceive(Self.clock) { now = $0 }
-            .accessibilityElement(children: .contain)
             .accessibilityLabel("AI usage")
         }
     }
+}
 
-    private var header: some View {
-        Button {
-            expanded.toggle()
-        } label: {
-            HStack(spacing: 8) {
-                NucleoIconView(.sparkle, size: 14)
-                Text("AI usage")
-                Spacer(minLength: 6)
-                if !expanded {
-                    HStack(spacing: 5) {
-                        ForEach(center.displaySnapshots) { snapshot in
-                            MiniUsageRing(snapshot: snapshot, size: 15)
-                                .help(compactHelp(snapshot))
-                        }
-                    }
-                    .transition(.opacity)
+/// What the button opens: every tracked assistant, its windows and resets.
+private struct UsageDetail: View {
+    @ObservedObject private var center = UsageCenter.shared
+    @ObservedObject private var store: UsageStore
+    @State private var now = Date()
+
+    /// Keeps "Resets in N min" honest while the list sits open.
+    private static let clock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    init() {
+        _store = ObservedObject(wrappedValue: UsageCenter.shared.store)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(center.displaySnapshots) { snapshot in
+                ProviderUsageRow(
+                    snapshot: snapshot,
+                    activity: center.activity(for: snapshot.id),
+                    isRefreshing: store.refreshing.contains(snapshot.id),
+                    now: now
+                ) {
+                    center.refresh(providerID: snapshot.id)
                 }
-                NucleoIconView(.chevronDown, size: 9)
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(expanded ? 0 : -90))
-                    .accessibilityHidden(true)
             }
-            .contentShape(Rectangle())
+            footer
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
-        .frame(height: 32)
-        .accessibilityLabel(expanded ? "Hide AI usage" : "Show AI usage")
-        .accessibilityHint("Usage limits of the AI assistants you track")
+        .padding(12)
+        .frame(width: 280)
+        .onReceive(Self.clock) { now = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("AI usage")
     }
 
     private var footer: some View {
@@ -111,17 +90,9 @@ struct UsageSidebarSection: View {
             .accessibilityLabel("Refresh usage")
         }
     }
-
-    private func compactHelp(_ snapshot: ProviderSnapshot) -> String {
-        guard let headline = snapshot.headline, snapshot.hasReading else {
-            return "\(snapshot.displayName): \(snapshot.statusMessage ?? "no reading")"
-        }
-        let reset = headline.resetsAt.map { " · \(ResetCopy.text(for: $0, now: now))" } ?? ""
-        return "\(snapshot.displayName) · \(headline.label) \(snapshot.headlineText) used\(reset)"
-    }
 }
 
-/// A ring small enough for the collapsed header: track plus arc, no glyph.
+/// A ring small enough for the sidebar's button: track plus arc, no glyph.
 struct MiniUsageRing: View {
     let snapshot: ProviderSnapshot
     var size: CGFloat = 15

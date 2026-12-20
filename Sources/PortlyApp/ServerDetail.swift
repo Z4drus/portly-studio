@@ -65,84 +65,6 @@ struct ServerDetail: View {
         .animation(Motion.banner, value: acknowledgedFallbackPort)
         .animation(Motion.paneSwap, value: runtime.state == .stopped)
         .animation(Motion.paneSwap, value: runtime.isInstallingDependencies)
-        .toolbar {
-            ToolbarItemGroup {
-                Button {
-                    if runtime.isRunning {
-                        runtime.stop()
-                    } else {
-                        runtime.start()
-                    }
-                } label: {
-                    NucleoLabel(runtime.isRunning ? "Stop" : runtime.state == .failed ? "Retry" : "Start", icon: runtime.isRunning ? .stop : runtime.state == .failed ? .restart : .play)
-                    .contentTransition(.opacity)
-                }
-                .animation(Motion.state, value: runtime.isRunning)
-                .disabled(!runtime.isRunning && !runtime.canStart)
-                .help(
-                    runtime.isRunning
-                        ? "Stop the server"
-                        : !runtime.canStart
-                            ? "Install the dependencies first"
-                            : runtime.state == .failed
-                                ? "Reset retries and start the server"
-                                : "Start the server"
-                )
-
-                if runtime.isRunning {
-                    Button { runtime.restart() } label: { NucleoLabel("Restart", icon: .restart) }
-                        .help("Restart the server")
-                }
-
-                if !runtime.config.actions.isEmpty {
-                    Menu {
-                        ForEach(Array(runtime.config.actions.enumerated()), id: \.offset) { _, action in
-                            Button(action.name) {
-                                supervisor.runAction(action, for: runtime)
-                            }
-                        }
-                    } label: {
-                        NucleoLabel(runtime.runningAction.map { "Running \($0.name)…" } ?? "Actions", icon: .bolt)
-                    }
-                    .disabled(runtime.runningAction != nil || runtime.isInstallingDependencies)
-                    .help(runtime.runningAction == nil
-                        ? "Run a maintenance action beside the server; its output goes to this terminal"
-                        : "Wait for the current action to finish")
-                }
-
-                if let url = runtime.url {
-                    if runtime.extraPorts.isEmpty {
-                        Button {
-                            if let link = URL(string: url) { NSWorkspace.shared.open(link) }
-                        } label: {
-                            NucleoLabel("Open", icon: .browser)
-                        }
-                        .help("Open \(url)")
-                    } else {
-                        Menu {
-                            ForEach([runtime.effectivePort].compactMap { $0 } + runtime.extraPorts, id: \.self) { port in
-                                Button("http://localhost:\(String(port))") {
-                                    if let link = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(link) }
-                                }
-                            }
-                        } label: {
-                            NucleoLabel("Open", icon: .browser)
-                        }
-                        .help("This server listens on several ports")
-                    }
-                }
-
-                if runtime.state != .stopped {
-                    Button { runtime.clearTerminal() } label: { NucleoLabel("Clear", icon: .eraser) }
-                        .help("Clear the terminal")
-                }
-
-                Button(action: onEdit) { NucleoLabel("Edit", icon: .sliders) }
-                    .help("Edit this server")
-            }
-        }
-        .navigationTitle(runtime.config.name)
-        .navigationSubtitle(runtime.projectName)
         .onAppear {
             refreshConflict()
             runtime.refreshDependencies()
@@ -282,9 +204,111 @@ struct ServerDetail: View {
 
     // MARK: - Info bar
 
+    /// What the window toolbar used to hold, now at the right of the
+    /// server's own bar: start or stop, restart, its actions, its page in
+    /// the browser, clearing and editing.
+    @ViewBuilder
+    private var serverActions: some View {
+        HStack(spacing: 2) {
+            barButton(
+                runtime.isRunning ? .stop : runtime.state == .failed ? .restart : .play,
+                help: runtime.isRunning
+                    ? "Stop the server"
+                    : !runtime.canStart
+                        ? "Install the dependencies first"
+                        : runtime.state == .failed
+                            ? "Reset retries and start the server"
+                            : "Start the server"
+            ) {
+                if runtime.isRunning {
+                    runtime.stop()
+                } else {
+                    runtime.start()
+                }
+            }
+            .disabled(!runtime.isRunning && !runtime.canStart)
+
+            if runtime.isRunning {
+                barButton(.restart, help: "Restart the server") { runtime.restart() }
+            }
+
+            if !runtime.config.actions.isEmpty {
+                Menu {
+                    ForEach(Array(runtime.config.actions.enumerated()), id: \.offset) { _, action in
+                        Button(action.name) {
+                            supervisor.runAction(action, for: runtime)
+                        }
+                    }
+                } label: {
+                    NucleoIconView(.bolt, size: 13)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(runtime.runningAction != nil || runtime.isInstallingDependencies)
+                .help(runtime.runningAction == nil
+                    ? "Run a maintenance action beside the server; its output goes to this terminal"
+                    : "Wait for the current action to finish")
+                .accessibilityLabel("Actions")
+            }
+
+            if let url = runtime.url {
+                if runtime.extraPorts.isEmpty {
+                    barButton(.browser, help: "Open \(url)") {
+                        if let link = URL(string: url) { NSWorkspace.shared.open(link) }
+                    }
+                } else {
+                    Menu {
+                        ForEach([runtime.effectivePort].compactMap { $0 } + runtime.extraPorts, id: \.self) { port in
+                            Button("http://localhost:\(String(port))") {
+                                if let link = URL(string: "http://localhost:\(port)") { NSWorkspace.shared.open(link) }
+                            }
+                        }
+                    } label: {
+                        NucleoIconView(.browser, size: 13)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("This server listens on several ports")
+                    .accessibilityLabel("Open in the browser")
+                }
+            }
+
+            if runtime.state != .stopped {
+                barButton(.eraser, help: "Clear the terminal") { runtime.clearTerminal() }
+            }
+
+            barButton(.sliders, help: "Edit this server", action: onEdit)
+        }
+        .animation(Motion.state, value: runtime.isRunning)
+    }
+
+    private func barButton(_ icon: AppIcon, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            NucleoIconView(icon, size: 13)
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
     private var infoBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
+                Text(runtime.config.name)
+                    .font(PortlyTypography.bodyMedium)
+                    .lineLimit(1)
+                    .help("\(runtime.config.name) · \(runtime.projectName)")
                 StatusBadge(state: runtime.state)
 
                 if let pid = runtime.pid {
@@ -324,6 +348,8 @@ struct ServerDetail: View {
                         .lineLimit(1)
                         .help(error)
                 }
+
+                serverActions
 
                 if runtime.processMetrics != nil {
                     Button {

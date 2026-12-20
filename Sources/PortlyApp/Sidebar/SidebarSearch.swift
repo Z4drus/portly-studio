@@ -39,10 +39,10 @@ enum SidebarSearch {
     }
 
     /// What the sidebar shows for a query: the listed projects that match,
-    /// then the archived ones that match, so a search finds a project put
-    /// away without a trip through the archive button, then the ones open in
-    /// a window of their own, to say where they went. With no query the
-    /// archive and the windowed projects stay out of the list, as they should.
+    /// then the archived ones that match (a search is the only way to a
+    /// project that was put away), then the ones open in a window of their
+    /// own, to say where they went. With no query the archive and the
+    /// windowed projects stay out of the list, as they should.
     static func results(
         listed: [Project],
         archived: [Project],
@@ -102,49 +102,31 @@ enum SidebarSearchMatch: Equatable {
     case server(String)
 }
 
-struct SidebarSearchField<Leading: View>: View {
+/// The sidebar's search: a small pill at its very top. Typing narrows the
+/// list to the projects that match, the archived ones included, which is the
+/// only way to them; picking anything empties the field again.
+struct SidebarSearchField: View {
     @Binding var text: String
     var focused: FocusState<Bool>.Binding
     var onSubmit: () -> Void
-    /// Sits to the left of the field, outside its rounded background.
-    var leading: Leading
+
+    static let height: CGFloat = 24
 
     var body: some View {
-        HStack(spacing: 6) {
-            leading
-            field
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(.bar)
-    }
-
-    init(
-        text: Binding<String>,
-        focused: FocusState<Bool>.Binding,
-        onSubmit: @escaping () -> Void,
-        @ViewBuilder leading: () -> Leading
-    ) {
-        _text = text
-        self.focused = focused
-        self.onSubmit = onSubmit
-        self.leading = leading()
-    }
-
-    private var field: some View {
-        HStack(spacing: 6) {
-            NucleoIconView(.search, size: 13)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+            NucleoIconView(.search, size: 10.5)
+                .foregroundStyle(SidebarTheme.ink.opacity(0.45))
                 .accessibilityHidden(true)
 
-            TextField("Search projects", text: $text)
+            TextField("Search", text: $text)
                 .textFieldStyle(.plain)
+                .font(PortlyTypography.sidebarRow)
+                .foregroundStyle(SidebarTheme.ink)
                 .focused(focused)
                 .onSubmit(onSubmit)
                 .accessibilityLabel("Search projects and servers")
                 .accessibilityHint(
-                    "Filters the sidebar by project, server, command, or port. Press Return to select the first match."
+                    "Filters the sidebar by project, server, command, or port, archived projects included. Press Return to open the first match."
                 )
 
             if SidebarSearch.isActive(text) {
@@ -152,33 +134,20 @@ struct SidebarSearchField<Leading: View>: View {
                     text = ""
                     focused.wrappedValue = true
                 } label: {
-                    NucleoIconView(.xmarkCircle, size: 13)
-                        .foregroundStyle(.tertiary)
+                    NucleoIconView(.xmarkCircle, size: 11)
+                        .foregroundStyle(SidebarTheme.ink.opacity(0.4))
+                        .frame(width: 18, height: Self.height)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.055))
-        }
-        .background {
-            Button("Search") { focused.wrappedValue = true }
-                .keyboardShortcut("f", modifiers: .command)
-                .opacity(0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .help("Filter the sidebar by project, server, or port")
-    }
-}
-
-extension SidebarSearchField where Leading == EmptyView {
-    /// The field on its own, with nothing beside it.
-    init(text: Binding<String>, focused: FocusState<Bool>.Binding, onSubmit: @escaping () -> Void) {
-        self.init(text: text, focused: focused, onSubmit: onSubmit) { EmptyView() }
+        .padding(.leading, 9)
+        .padding(.trailing, SidebarSearch.isActive(text) ? 3 : 9)
+        .frame(height: Self.height)
+        .background(Color.white.opacity(focused.wrappedValue ? 0.1 : 0.065), in: Capsule(style: .continuous))
+        .animation(Motion.hover, value: focused.wrappedValue)
+        .help("Find a project by name, archived ones included (⌘F)")
     }
 }

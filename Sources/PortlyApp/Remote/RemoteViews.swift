@@ -26,91 +26,149 @@ enum RemoteTint {
 
 // MARK: - Host status, in the sidebar
 
-/// One line above "Add Project": which host, and whether it answers. A click
-/// opens its settings; while it is unreachable, the same click asks again.
-struct RemoteHostStatusRow: View {
+/// The host at the foot of the sidebar: a dot that says whether it answers,
+/// and its name. A click opens a small card with how the link is doing,
+/// rather than the settings: most of the time the question is only "is it
+/// there?".
+struct RemoteHostButton: View {
     @ObservedObject private var host = RemoteHost.shared
-    @Environment(\.openSettings) private var openSettings
-    @State private var hovering = false
+    @State private var showsStatus = false
 
     var body: some View {
-        Button {
-            if case .offline = host.reachability { host.refresh() }
-            RemoteSettingsRoute.shared.requested = true
-            openSettings()
+        SidebarFootButton(isOn: showsStatus, help: "\(host.isConfigured ? host.alias : "No host yet"): \(host.statusLabel)") {
+            showsStatus.toggle()
         } label: {
-            HStack(spacing: 8) {
-                statusDot
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(host.isConfigured ? host.alias : "No host yet")
-                        .font(PortlyTypography.bodyMedium)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(detail)
-                        .font(PortlyTypography.metadata)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                NucleoIconView(.server, size: 12)
-                    .foregroundStyle(RemoteTint.color)
-                    .accessibilityHidden(true)
+            HStack(spacing: 5) {
+                RemoteHostDot(size: 6)
+                Text(host.isConfigured ? host.alias : "No host")
+                    .font(PortlyTypography.sidebarLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 40)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .background {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(RemoteTint.color.opacity(hovering ? 0.16 : 0.1))
+        .popover(isPresented: $showsStatus, arrowEdge: .top) {
+            RemoteHostStatusCard { showsStatus = false }
         }
-        .onHover { hovering = $0 }
-        .animation(Motion.hover, value: hovering)
         .animation(Motion.state, value: host.reachability)
         .animation(Motion.state, value: host.linkIsSlow)
-        .help(help)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Host \(host.isConfigured ? host.alias : "not set"), \(host.statusLabel)")
-        .accessibilityHint("Opens the host settings")
     }
+}
 
-    private var detail: String {
-        switch host.reachability {
-        case .notConfigured: return "Choose where your projects live"
-        case .checking: return "Connecting…"
-        case .online:
-            if host.linkIsSlow { return "Connected · slow link" }
-            let running = host.sessions.count
-            return running == 0 ? "Connected" : "Connected · \(running) running"
-        case .offline: return "Unreachable · retrying"
-        }
-    }
+/// Green when the host answers, yellow when it answers late, orange when it
+/// does not, a ring when none is set.
+struct RemoteHostDot: View {
+    var size: CGFloat = 8
 
-    private var help: String {
-        switch host.reachability {
-        case .offline(let reason): return "The host does not answer: \(reason). Portly keeps trying; terminals there keep running."
-        case .online:
-            return host.linkIsSlow
-                ? "The host answers late. Terminals keep working; ⌘I writes a prompt on this Mac and sends it whole."
-                : "Every terminal of this app runs on this host. Click to change it."
-        default: return "The machine this app works on. Click to set it."
-        }
-    }
+    @ObservedObject private var host = RemoteHost.shared
 
-    @ViewBuilder
-    private var statusDot: some View {
+    var body: some View {
         switch host.reachability {
         case .checking:
             ProgressView()
                 .controlSize(.mini)
-                .frame(width: 10, height: 10)
+                .scaleEffect(size / 10)
+                .frame(width: size, height: size)
         case .online:
-            Circle().fill(host.linkIsSlow ? Color.yellow : Color.green).frame(width: 8, height: 8).padding(1)
+            Circle().fill(host.linkIsSlow ? Color.yellow : Color.green).frame(width: size, height: size)
         case .offline:
-            Circle().fill(Color.orange).frame(width: 8, height: 8).padding(1)
+            Circle().fill(Color.orange).frame(width: size, height: size)
         case .notConfigured:
-            Circle().strokeBorder(Color.secondary, lineWidth: 1.5).frame(width: 8, height: 8).padding(1)
+            Circle().strokeBorder(Color.secondary, lineWidth: 1.5).frame(width: size, height: size)
+        }
+    }
+}
+
+/// How the link to the host is doing, in a few lines: whether it answers,
+/// how well, what runs there. The settings are one click further.
+private struct RemoteHostStatusCard: View {
+    let onDismiss: () -> Void
+
+    @ObservedObject private var host = RemoteHost.shared
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                RemoteHostDot()
+                Text(host.isConfigured ? host.alias : "No host yet")
+                    .font(PortlyTypography.bodyMedium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text(headline)
+                    .font(PortlyTypography.label)
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7)
+                    .frame(height: 18)
+                    .background(tint.opacity(0.14), in: Capsule())
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(facts, id: \.self) { fact in
+                    Text(fact)
+                        .font(PortlyTypography.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button("Check Now") { host.refresh() }
+                    .disabled(!host.isConfigured)
+                Spacer(minLength: 8)
+                Button("Host Settings…") {
+                    onDismiss()
+                    RemoteSettingsRoute.shared.requested = true
+                    openSettings()
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 280)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var headline: String {
+        switch host.reachability {
+        case .notConfigured: return "NOT SET"
+        case .checking: return "CONNECTING"
+        case .online: return host.linkIsSlow ? "SLOW LINK" : "CONNECTED"
+        case .offline: return "UNREACHABLE"
+        }
+    }
+
+    private var tint: Color {
+        switch host.reachability {
+        case .notConfigured, .checking: return .secondary
+        case .online: return host.linkIsSlow ? .yellow : .green
+        case .offline: return .orange
+        }
+    }
+
+    private var facts: [String] {
+        switch host.reachability {
+        case .notConfigured:
+            return ["Choose the machine your projects live on: every terminal of this app runs there."]
+        case .checking:
+            return ["Asking the host…"]
+        case .online:
+            var lines: [String] = []
+            let running = host.sessions.count
+            lines.append(running == 0
+                ? "No terminal is running there right now."
+                : (running == 1 ? "1 terminal is running there." : "\(running) terminals are running there."))
+            if host.linkIsSlow {
+                lines.append("The host answers late. Terminals keep working; ⌘I writes a prompt on this Mac and sends it whole.")
+            }
+            if !host.hasTmux {
+                lines.append("tmux is missing on the host: terminals end with their connection.")
+            }
+            return lines
+        case .offline(let reason):
+            return [reason, "Portly keeps trying every few seconds. Terminals there keep running meanwhile."]
         }
     }
 }

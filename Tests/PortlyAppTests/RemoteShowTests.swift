@@ -342,7 +342,13 @@ final class RemoteShowTests: XCTestCase {
         try journal.write(contentsOf: Data("not json\n{\"version\":2,\"id\":\"x\",\"items\":[{\"kind\":\"url\"}]}\n".utf8))
         try journal.close()
 
-        let listed = try run("/usr/bin/env", ["python3", "-", "4", "1"], input: Data(ShowHistory.listScript.utf8), environment: remote)
+        // The command wrote down the folder it ran in with every link
+        // resolved, which is also how a project's root is kept.
+        let root = try XCTUnwrap(try project.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
+        let listed = try run(
+            "/usr/bin/env", ["python3", "-", "4", "1", "in", root],
+            input: Data(ShowHistory.listScript.utf8), environment: remote
+        )
         XCTAssertEqual(listed.status, 0, listed.errors)
         let listing = try XCTUnwrap(ShowHistory.parse(listed.output))
         // The four newest requests, the newest first.
@@ -370,11 +376,64 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(again.items.map(\.name), ["exports"])
         XCTAssertNil(again.problem(hostNow: listing.now))
         XCTAssertNotNil(listing.entries[1].request(id: "again-ab12cd34", hostNow: listing.now).problem(hostNow: listing.now))
+        // It still says which folder it speaks for, so it is filed again
+        // under the same project.
+        XCTAssertEqual(again.cwd, root)
+
+        // Each project lists its own: a folder inside the project counts,
+        // another project's does not, and what was shown from a project is
+        // not among what was shown from outside every project.
+        func entries(_ filter: [String]) throws -> [ShownEntry] {
+            let ran = try run(
+                "/usr/bin/env", ["python3", "-", "20", "1"] + filter,
+                input: Data(ShowHistory.listScript.utf8), environment: remote
+            )
+            XCTAssertEqual(ran.status, 0, ran.errors)
+            return try XCTUnwrap(ShowHistory.parse(ran.output)).entries
+        }
+        let parent = (root as NSString).deletingLastPathComponent
+        XCTAssertEqual(try entries(["in", root]).count, 5)
+        XCTAssertEqual(try entries(["in", root + "/"]).count, 5, "a trailing slash on the root changes nothing")
+        XCTAssertEqual(try entries(["in", parent]).count, 5)
+        XCTAssertEqual(try entries(["in", root + "/exports"]).count, 0)
+        XCTAssertEqual(try entries(["in", root + "-other"]).count, 0, "a folder whose name merely starts the same is another project")
+        XCTAssertEqual(try entries(["out", root]).count, 0)
+        XCTAssertEqual(try entries(["out", root + "-other", "/somewhere/else"]).count, 5)
+        XCTAssertEqual(try entries(["out"]).count, 5, "with no project at all, everything is outside")
+    }
+
+    func testAScopeAsksTheHostForItsOwnEntries() {
+        let shop = Project(id: "prj_shop", name: "Shop", root: "/srv/shop")
+        let blog = Project(id: "prj_blog", name: "Blog", root: "/srv/blog")
+        XCTAssertEqual(ShowHistory.filterArguments(scope: .project("prj_shop"), projects: [shop, blog]), ["in", "/srv/shop"])
+        XCTAssertEqual(ShowHistory.filterArguments(scope: .unfiled, projects: [shop, blog]), ["out", "/srv/shop", "/srv/blog"])
+        // A project that is gone lists nothing rather than everything.
+        let gone = ShowHistory.filterArguments(scope: .project("prj_gone"), projects: [shop])
+        XCTAssertEqual(gone.first, "in")
+        XCTAssertFalse(gone.contains("/srv/shop"))
+    }
+
+    func testARequestIsFiledUnderTheProjectItsFolderIsIn() {
+        let shop = Project(id: "prj_shop", name: "Shop", root: "/srv/shop")
+        let admin = Project(id: "prj_admin", name: "Shop admin", root: "/srv/shop/admin")
+        let projects = [shop, admin]
+        XCTAssertEqual(TransferScope.projectID(forPath: "/srv/shop", projects: projects), "prj_shop")
+        XCTAssertEqual(TransferScope.projectID(forPath: "/srv/shop/src/app", projects: projects), "prj_shop")
+        XCTAssertEqual(TransferScope.projectID(forPath: "/srv/shop/admin/src", projects: projects), "prj_admin", "the deepest project wins")
+        XCTAssertNil(TransferScope.projectID(forPath: "/srv/shop-old", projects: projects))
+        XCTAssertNil(TransferScope.projectID(forPath: "/home/me", projects: projects))
+        XCTAssertNil(TransferScope.projectID(forPath: "/srv/shop", projects: [Project(id: "prj_x", name: "Empty", root: "")]))
+
+        XCTAssertTrue(TransferScope.project("prj_shop").contains(projectID: "prj_shop"))
+        XCTAssertFalse(TransferScope.project("prj_shop").contains(projectID: "prj_admin"))
+        XCTAssertFalse(TransferScope.project("prj_shop").contains(projectID: nil))
+        XCTAssertTrue(TransferScope.unfiled.contains(projectID: nil))
+        XCTAssertFalse(TransferScope.unfiled.contains(projectID: "prj_shop"))
     }
 
     func testAHostWithNoJournalHasShownNothing() throws {
         let listed = try run(
-            "/usr/bin/env", ["python3", "-", "20", "1"],
+            "/usr/bin/env", ["python3", "-", "20", "1", "out"],
             input: Data(ShowHistory.listScript.utf8), environment: ["XDG_CACHE_HOME": folder.appendingPathComponent("empty").path]
         )
         XCTAssertEqual(listed.status, 0, listed.errors)
@@ -548,38 +607,65 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(glances, 2)
     }
 
-    // MARK: Transfers, as the toolbar sees them
+    // MARK: Transfers, as a project's list sees them
 
-    func testProgressAddsUpAcrossTransfersAndEndsStayListed() {
+    func testProgressAddsUpAcrossAProjectsTransfersAndEndsStayListed() {
         let transfers = HostTransfers()
-        XCTAssertNil(transfers.overallFraction)
+        let shop = TransferScope.project("prj_shop")
+        XCTAssertNil(transfers.overallFraction(in: shop))
         var stopped = false
-        let first = transfers.begin(direction: .toHost, title: "photos", destination: "Shop") { stopped = true }
-        let second = transfers.begin(direction: .fromHost, title: "shot.png", destination: "This Mac")
-        XCTAssertEqual(transfers.active.count, 2)
-        XCTAssertNil(transfers.overallFraction, "nothing measured yet")
+        let first = transfers.begin(direction: .toHost, projectID: "prj_shop", title: "photos", destination: "Shop") { stopped = true }
+        let second = transfers.begin(direction: .fromHost, projectID: "prj_shop", title: "shot.png", destination: "This Mac")
+        XCTAssertEqual(transfers.active(in: shop).count, 2)
+        XCTAssertNil(transfers.overallFraction(in: shop), "nothing measured yet")
 
         transfers.setTotal(first, 300)
         transfers.setTotal(second, 100)
         transfers.setMoved(first, 100)
         transfers.setMoved(second, 100)
-        XCTAssertEqual(try XCTUnwrap(transfers.overallFraction), 0.5, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(transfers.overallFraction(in: shop)), 0.5, accuracy: 0.001)
 
         transfers.finish(second, .done)
-        XCTAssertEqual(transfers.active.map(\.id), [first])
-        XCTAssertEqual(try XCTUnwrap(transfers.overallFraction), 1.0 / 3, accuracy: 0.001)
+        XCTAssertEqual(transfers.active(in: shop).map(\.id), [first])
+        XCTAssertEqual(try XCTUnwrap(transfers.overallFraction(in: shop)), 1.0 / 3, accuracy: 0.001)
 
         transfers.cancel(first)
         XCTAssertTrue(stopped)
-        XCTAssertTrue(transfers.active.isEmpty)
+        XCTAssertTrue(transfers.active(in: shop).isEmpty)
         XCTAssertEqual(transfers.items.map(\.state), [.done, .cancelled])
         // An end is final: a late report changes nothing.
         transfers.finish(first, .done)
         transfers.setMoved(first, 300)
         XCTAssertEqual(transfers.items.first { $0.id == first }?.state, .cancelled)
 
-        transfers.clearFinished()
+        transfers.clearFinished(in: shop)
         XCTAssertTrue(transfers.items.isEmpty)
+    }
+
+    func testAProjectOnlySeesItsOwnTransfers() {
+        let transfers = HostTransfers()
+        let shop = TransferScope.project("prj_shop")
+        let blog = TransferScope.project("prj_blog")
+        let sent = transfers.begin(direction: .toHost, projectID: "prj_shop", title: "photos", destination: "Shop")
+        let shown = transfers.begin(direction: .fromHost, projectID: "prj_blog", title: "draft.pdf", destination: "This Mac")
+        let loose = transfers.begin(direction: .fromHost, projectID: nil, title: "notes.txt", destination: "Downloads")
+
+        XCTAssertEqual(transfers.items(in: shop).map(\.id), [sent])
+        XCTAssertEqual(transfers.items(in: blog).map(\.id), [shown])
+        XCTAssertEqual(transfers.items(in: .unfiled).map(\.id), [loose], "what no project asked for is the free terminal's")
+        XCTAssertEqual(transfers.active(in: shop).count, 1)
+
+        // Another project's download neither fills this one's ring nor is
+        // swept away with this one's finished transfers.
+        transfers.setTotal(sent, 100)
+        transfers.setTotal(shown, 100)
+        transfers.setMoved(shown, 100)
+        XCTAssertEqual(try XCTUnwrap(transfers.overallFraction(in: shop)), 0, accuracy: 0.001)
+        transfers.finish(shown, .done)
+        transfers.finish(sent, .done)
+        transfers.clearFinished(in: shop)
+        XCTAssertEqual(transfers.items.map(\.id), [loose, shown])
+        XCTAssertTrue(transfers.items(in: shop).isEmpty)
     }
 
     func testStoppingATransferStopsItsWorkEvenIfAskedFirst() {

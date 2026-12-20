@@ -158,8 +158,6 @@ struct TerminalSession: Codable, Identifiable, Hashable {
     var layout: PaneLayout
     var focusedPaneID: String?
     var zoomedPaneID: String?
-    /// Per-session text size. Nil follows the global default.
-    var fontSize: Double?
 
     init(
         id: String = TerminalSession.newID(),
@@ -169,8 +167,7 @@ struct TerminalSession: Codable, Identifiable, Hashable {
         createdAt: Date = Date(),
         layout: PaneLayout,
         focusedPaneID: String? = nil,
-        zoomedPaneID: String? = nil,
-        fontSize: Double? = nil
+        zoomedPaneID: String? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -180,7 +177,6 @@ struct TerminalSession: Codable, Identifiable, Hashable {
         self.layout = layout
         self.focusedPaneID = focusedPaneID
         self.zoomedPaneID = zoomedPaneID
-        self.fontSize = fontSize
     }
 
     init(from decoder: Decoder) throws {
@@ -195,7 +191,6 @@ struct TerminalSession: Codable, Identifiable, Hashable {
         layout = try c.decode(PaneLayout.self, forKey: .layout)
         focusedPaneID = try c.decodeIfPresent(String.self, forKey: .focusedPaneID)
         zoomedPaneID = try c.decodeIfPresent(String.self, forKey: .zoomedPaneID)
-        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize)
     }
 
     static func newID() -> String { "ses_" + String(UUID().uuidString.prefix(8)).lowercased() }
@@ -227,6 +222,39 @@ enum SessionOrder {
         let remaining = projectSessions.filter { $0.id != removedID }
         guard !remaining.isEmpty else { return nil }
         return remaining[min(index, remaining.count - 1)].id
+    }
+}
+
+/// The sidebar read top to bottom as one list of sessions: what ⌘1…⌘9 and
+/// "next session" count in, and what tells which session takes over from
+/// one that closes.
+enum SidebarSessions {
+    /// Every session of the listed projects, project after project, each
+    /// project's sessions in their own order.
+    static func ordered(projectIDs: [String], sessions: [TerminalSession]) -> [String] {
+        projectIDs.flatMap { projectID in
+            sessions.filter { $0.projectID == projectID }.map(\.id)
+        }
+    }
+
+    /// The session to show once `closedID` is gone from `before`: the one
+    /// that slid into its place in `after`, else the new last one. Nil when
+    /// nothing is left.
+    static func successor(of closedID: String, before: [String], after: [String]) -> String? {
+        guard !after.isEmpty else { return nil }
+        guard let index = before.firstIndex(of: closedID) else { return after.first }
+        // What followed it and is still there comes first, then what preceded.
+        if let next = before[(index + 1)...].first(where: after.contains) { return next }
+        return before[..<index].last(where: after.contains) ?? after.first
+    }
+
+    /// The session `offset` places away from `currentID`, wrapping around.
+    static func adjacent(to currentID: String?, by offset: Int, in ordered: [String]) -> String? {
+        guard !ordered.isEmpty else { return nil }
+        guard let currentID, let index = ordered.firstIndex(of: currentID) else {
+            return offset >= 0 ? ordered.first : ordered.last
+        }
+        return ordered[(index + offset + ordered.count) % ordered.count]
     }
 }
 
@@ -429,9 +457,10 @@ struct StudioConfig: Codable {
     /// in it, a server started or stopped, the project added or brought back
     /// from the archive, a real exchange in one of its Claude conversations.
     var projectActivity: [String: Date]
-    /// Projects put away behind the archive button beside the sidebar search.
-    /// Explicit state: a project stays archived until it is brought back, or
-    /// until one of its servers starts, whatever its activity dates say.
+    /// Projects put away, out of the sidebar: a search by name finds them
+    /// again. Explicit state: a project stays archived until it is brought
+    /// back, or until one of its servers starts, whatever its activity
+    /// dates say.
     var archivedProjects: Set<String>
     /// The sidebar order, top first. Projects missing from it follow in
     /// configuration order.
@@ -441,22 +470,17 @@ struct StudioConfig: Codable {
     /// The free terminal's tabs, in strip order.
     var terminalTabs: [TerminalTab]
     var activeTerminalTabID: String?
-    /// The free terminal's text size. Nil follows the global default.
-    var terminalFontSize: Double?
     /// Which Talvo project each Portly project mirrors, by Portly project id.
     var talvoLinks: [String: String]
-    /// Text size shared by every terminal of a project (its sessions, quick
-    /// terminal and servers), set from its own window. Missing follows the
-    /// global default.
-    var projectFontSizes: [String: Double]
 
     /// Version 2 rebuilt the activity dates from real exchanges and made the
-    /// archive an explicit list.
-    static let currentVersion = 2
+    /// archive an explicit list. Version 3 gave every terminal one text
+    /// size, set in the settings only.
+    static let currentVersion = 3
     static let defaultAutoArchiveDays = 1
     static let autoArchiveChoices = [0, 1, 3, 7, 30]
 
-    static let defaultFontSize: Double = 13
+    static let defaultFontSize: Double = 12
     static let minimumFontSize: Double = 9
     static let maximumFontSize: Double = 28
 
@@ -479,9 +503,7 @@ struct StudioConfig: Codable {
         autoArchiveDays: Int = StudioConfig.defaultAutoArchiveDays,
         terminalTabs: [TerminalTab] = [],
         activeTerminalTabID: String? = nil,
-        terminalFontSize: Double? = nil,
-        talvoLinks: [String: String] = [:],
-        projectFontSizes: [String: Double] = [:]
+        talvoLinks: [String: String] = [:]
     ) {
         self.version = version
         self.defaultAgent = defaultAgent
@@ -501,9 +523,7 @@ struct StudioConfig: Codable {
         self.autoArchiveDays = autoArchiveDays
         self.terminalTabs = terminalTabs
         self.activeTerminalTabID = activeTerminalTabID
-        self.terminalFontSize = terminalFontSize
         self.talvoLinks = talvoLinks
-        self.projectFontSizes = projectFontSizes
     }
 
     init(from decoder: Decoder) throws {
@@ -526,9 +546,16 @@ struct StudioConfig: Codable {
         autoArchiveDays = try c.decodeIfPresent(Int.self, forKey: .autoArchiveDays) ?? StudioConfig.defaultAutoArchiveDays
         terminalTabs = try c.decodeIfPresent([TerminalTab].self, forKey: .terminalTabs) ?? []
         activeTerminalTabID = try c.decodeIfPresent(String.self, forKey: .activeTerminalTabID)
-        terminalFontSize = try c.decodeIfPresent(Double.self, forKey: .terminalFontSize)
         talvoLinks = try c.decodeIfPresent([String: String].self, forKey: .talvoLinks) ?? [:]
-        projectFontSizes = try c.decodeIfPresent([String: Double].self, forKey: .projectFontSizes) ?? [:]
+        // Before version 3 each session, project and the free terminal could
+        // have a size of their own, and the default was 13: all of that goes,
+        // and every terminal starts again from the one default.
+        if version < 3 {
+            fontSize = StudioConfig.defaultFontSize
+            // A version 1 file still has its activity dates to rebuild,
+            // which the workspace does at launch before it moves on.
+            if version == 2 { version = 3 }
+        }
     }
 
     /// The command a new agent pane types, or nil for a bare shell.

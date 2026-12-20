@@ -32,9 +32,21 @@ RUNNING_SERVERS=()
 # `pgrep -x Portly` misses the app whenever the caller runs with a restricted
 # view of the process table, and trashing a live bundle from under a running app
 # is exactly the failure that detection is there to prevent. The control port is
-# the reliable signal: only a running Portly listens on it.
+# the reliable signal: a running Portly listens on it.
+#
+# So does an `ssh` that forwards the port of a Portly on another machine. That
+# one is not this Mac's Portly: taking it for it would send `portly quit`
+# through the forward and stop the other machine's servers, then wait for a
+# port that never frees. A listener that is `ssh` is left out.
 portly_pid() {
-  lsof -nP -iTCP:"$CONTROL_PORT" -sTCP:LISTEN -t 2>/dev/null | head -1
+  local pid
+  for pid in $(lsof -nP -iTCP:"$CONTROL_PORT" -sTCP:LISTEN -t 2>/dev/null); do
+    case "$(ps -p "$pid" -o comm= 2>/dev/null)" in
+      ssh|*/ssh) continue ;;
+    esac
+    echo "$pid"
+    return
+  done
 }
 
 # Each variant has an executable name of its own, so looking for one never

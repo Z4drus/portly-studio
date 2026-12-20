@@ -14,6 +14,18 @@ enum PortlyTypography {
     static let caption = Font.system(size: 11.5, weight: .regular, design: .rounded)
     static let metadata = Font.system(size: 10.5, weight: .regular, design: .monospaced)
     static let metric = Font.system(size: 12, weight: .medium, design: .monospaced)
+
+    // The sidebar is a list to glance down, not to read: a size below the
+    // rest of the app, so more sessions fit and the terminal keeps the eye.
+    /// A session's or a server's name.
+    static let sidebarRow = Font.system(size: 12, weight: .regular, design: .rounded)
+    static let sidebarRowActive = Font.system(size: 12, weight: .medium, design: .rounded)
+    /// A project's name, over its sessions.
+    static let sidebarProject = Font.system(size: 11, weight: .semibold, design: .rounded)
+    /// The small words of the sidebar: its foot buttons, its hints.
+    static let sidebarLabel = Font.system(size: 11, weight: .medium, design: .rounded)
+    /// ⌘1…⌘9 beside a session, and counts.
+    static let sidebarKey = Font.system(size: 9.5, weight: .medium, design: .rounded)
 }
 
 extension ServerState {
@@ -213,5 +225,45 @@ extension Date {
         if days < 30 { return "\(days / 7)w" }
         if days < 365 { return "\(days / 30)mo" }
         return "\(days / 365)y"
+    }
+}
+
+/// Wraps chips onto as many lines as needed.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 600
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > width, x > 0 {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: width, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x + size.width > bounds.maxX, x > bounds.minX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }

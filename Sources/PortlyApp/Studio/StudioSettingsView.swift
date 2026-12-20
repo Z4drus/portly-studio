@@ -1,8 +1,8 @@
 import PortlyCore
 import SwiftUI
 
-/// Settings → Code: which agent new terminals start, text size, limits, and
-/// the shortcut cheat sheet.
+/// Settings → Code: which agent new terminals start, the one text size every
+/// terminal has, limits, and the shortcut cheat sheet.
 struct StudioSettingsView: View {
     @ObservedObject private var workspace = StudioWorkspace.shared
     @ObservedObject private var supervisor = Supervisor.shared
@@ -61,7 +61,7 @@ struct StudioSettingsView: View {
                     ),
                     in: 2...8
                 )
-                Text("⌘+ and ⌘− change one session's text size; this is the default for new ones.")
+                Text("One text size for every terminal: sessions, quick terminals, the free terminal and servers. This is the only place it is set.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -85,24 +85,26 @@ struct StudioSettingsView: View {
                         Text(Self.autoArchiveLabel(days)).tag(days)
                     }
                 }
-                Text("A project with no server started, no session opened and no agent at work for that long moves to the archive beside the search field. Right-click a project to archive it yourself, and drag projects to reorder the sidebar; a server that starts brings its project to the top.")
+                Text("A project with no server started, no session opened and no agent at work for that long leaves the sidebar for the archive. Typing its name in the sidebar's search finds it again, and opening it brings it back. Right-click a project to archive it yourself, and drag projects to reorder the sidebar; a server that starts brings its project to the top.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("Keyboard shortcuts") {
-                shortcutRow("New coding session", "⌘N")
-                shortcutRow("Split right / split down", "⌘D / ⇧⌘D")
+                shortcutRow("New session", "⌘N")
+                shortcutRow("Jump to a session of the sidebar", "⌘1 … ⌘9")
+                shortcutRow("Next / previous session", "⇧⌘] / ⇧⌘[")
+                shortcutRow("Split right / left / down", "⌘D / ⌥⌘D / ⇧⌘D")
                 shortcutRow("New shell terminal", "⌘T")
                 shortcutRow("Close the focused terminal", "⌘W")
                 shortcutRow("Zoom the focused terminal", "⇧⌘↩")
                 shortcutRow("Next / previous terminal", "⌘] / ⌘[")
-                shortcutRow("Bigger / smaller / reset text", "⌘+ / ⌘− / ⌘0")
+                shortcutRow("Start over (new chat)", "⇧⌘R")
                 shortcutRow("Quick terminal", "⌘J")
                 shortcutRow("Environment files panel", "⇧⌘E")
                 shortcutRow("Clear the focused terminal", "⌘K")
+                shortcutRow("Show or hide the sidebar", "⌃⌘S")
                 shortcutRow("Free terminal: new / close tab", "⌘T / ⌘W")
-                shortcutRow("Free terminal: jump to a tab", "⌘1 … ⌘9")
             }
 
             if Workplace.isRemote {
@@ -131,7 +133,7 @@ struct StudioSettingsView: View {
                 ))
                 Text(workspace.config.restoreSessionsAtLaunch
                     ? "The sessions of the projects in the sidebar respawn at launch and Claude Code resumes each conversation, one agent per terminal."
-                    : "A launch puts the sessions away and gives each project in the sidebar one fresh session, which starts only when you open it. Past conversations wait under Chats in a session's toolbar: pick one to resume it.")
+                    : "A launch puts the sessions away and gives each project in the sidebar one fresh session, which starts only when you open it. Past conversations wait under Chat History in a session's menu: pick one to resume it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

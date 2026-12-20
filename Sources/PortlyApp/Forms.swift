@@ -47,8 +47,8 @@ struct ProjectForm: View {
                     }
                 }
 
-                Section("Appearance") {
-                    IconColorPicker(icon: $icon, color: $color, takenColors: takenColors)
+                Section("Color") {
+                    ProjectColorPicker(color: $color, takenColors: takenColors)
                 }
 
             }
@@ -93,7 +93,9 @@ struct ProjectForm: View {
             }
             name = project.name
             root = project.root
-            icon = LegacyProjectIcons.resolve(project.icon)
+            // Projects no longer show an icon anywhere; the one a project
+            // already has is kept as it is, for whatever else reads it.
+            icon = project.icon
             color = project.color
         }
     }
@@ -110,10 +112,9 @@ struct ProjectForm: View {
     }
 }
 
-/// The project's colour swatches and a searchable icon browser, drawn the way
-/// they will actually look in the sidebar.
-private struct IconColorPicker: View {
-    @Binding var icon: String
+/// The project's colour, picked from the palette: the faint wash behind its
+/// name and sessions in the sidebar, and its line in the resource charts.
+private struct ProjectColorPicker: View {
     @Binding var color: String
     var takenColors: [String] = []
 
@@ -121,76 +122,45 @@ private struct IconColorPicker: View {
         Set(takenColors.map { $0.uppercased() }).subtracting([color.uppercased()])
     }
 
-    /// An 18 pt swatch inside 4 pt of padding measures 26 pt; ten of them stay well
-    /// inside the 520 pt sheet next to the icon preview.
+    /// An 18 pt swatch inside 4 pt of padding measures 26 pt; ten of them fit
+    /// on a line of the 520 pt sheet, so the twenty wrap into two even rows.
     private static let swatchColumns = Array(
         repeating: GridItem(.fixed(26), spacing: 2, alignment: .center),
         count: 10
     )
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(hex: color).opacity(0.16))
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color(hex: color).opacity(0.28))
-                    NucleoIconView(icon, size: 26)
-                        .foregroundStyle(Color(hex: color))
-                }
-                .frame(width: 54, height: 54)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Project icon preview")
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("Color")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    // Twenty swatches never fit on one line inside the sheet, so
-                    // they wrap into two even rows of ten.
-                    LazyVGrid(columns: Self.swatchColumns, alignment: .leading, spacing: 2) {
-                        ForEach(Array(Supervisor.palette.enumerated()), id: \.element) { index, hex in
-                            let name = Supervisor.paletteNames[index]
-                            let isTaken = taken.contains(hex.uppercased())
-                            Button {
-                                color = hex
-                            } label: {
-                                Circle()
-                                    .fill(Color(hex: hex))
-                                    .frame(width: 18, height: 18)
-                                    // A taken color stays selectable, it just stops
-                                    // looking like a fresh one.
-                                    .opacity(isTaken ? 0.3 : 1)
-                                    .padding(4)
-                                    .background {
-                                        Circle()
-                                            .strokeBorder(
-                                                color == hex ? Color.primary.opacity(0.7) : Color.clear,
-                                                lineWidth: 2
-                                            )
-                                    }
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(name)
-                            .accessibilityValue(
-                                [color == hex ? "Selected" : nil, isTaken ? "Already used" : nil]
-                                    .compactMap { $0 }
-                                    .joined(separator: ", ")
-                            )
-                            .help(isTaken ? "\(name), already used by another project" : name)
+        LazyVGrid(columns: Self.swatchColumns, alignment: .leading, spacing: 2) {
+            ForEach(Array(Supervisor.palette.enumerated()), id: \.element) { index, hex in
+                let name = Supervisor.paletteNames[index]
+                let isTaken = taken.contains(hex.uppercased())
+                Button {
+                    color = hex
+                } label: {
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: 18, height: 18)
+                        // A taken color stays selectable, it just stops
+                        // looking like a fresh one.
+                        .opacity(isTaken ? 0.3 : 1)
+                        .padding(4)
+                        .background {
+                            Circle()
+                                .strokeBorder(
+                                    color == hex ? Color.primary.opacity(0.7) : Color.clear,
+                                    lineWidth: 2
+                                )
                         }
-                    }
+                        .contentShape(Circle())
                 }
-            }
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Icon")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                IconPicker(selection: $icon, tint: Color(hex: color))
+                .buttonStyle(.plain)
+                .accessibilityLabel(name)
+                .accessibilityValue(
+                    [color == hex ? "Selected" : nil, isTaken ? "Already used" : nil]
+                        .compactMap { $0 }
+                        .joined(separator: ", ")
+                )
+                .help(isTaken ? "\(name), already used by another project" : name)
             }
         }
         .padding(.vertical, 6)

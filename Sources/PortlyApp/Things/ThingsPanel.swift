@@ -667,33 +667,6 @@ private struct PressScaleStyle: ButtonStyle {
     }
 }
 
-/// The toolbar's way into the panel, with an orange dot when work waits for
-/// your review while the panel is closed.
-struct ThingsToolbarButton: View {
-    @ObservedObject private var chrome = ThingsCenter.shared.chrome
-
-    var body: some View {
-        Button {
-            ThingsCenter.shared.toggleVisible()
-        } label: {
-            NucleoIconView(chrome.isVisible ? .sidebarRightHide : .sidebarRight, size: 14)
-                .overlay(alignment: .topTrailing) {
-                    if !chrome.isVisible, chrome.needsYouCount > 0 {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .offset(x: 3, y: -2)
-                            .transition(.blurScale)
-                    }
-                }
-                .animation(Motion.state, value: chrome.needsYouCount)
-        }
-        .help("Things to-dos (⌥⌘T)")
-        .accessibilityLabel(chrome.isVisible ? "Hide Things to-dos" : "Show Things to-dos")
-        .accessibilityValue(chrome.needsYouCount > 0 ? "\(chrome.needsYouCount) to review" : "")
-    }
-}
-
 // MARK: - Motion helpers
 
 private struct BlurScaleModifier: ViewModifier {

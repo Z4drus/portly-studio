@@ -2,19 +2,15 @@ import AppKit
 import PortlyCore
 import SwiftUI
 
-/// A project on its own, in a window you can put on any screen: a rail of
-/// icons on the left (the code, then each server), the sessions as thin tabs
-/// along the top, and the same toolbar as in the main window.
-///
-/// Like `SessionView`, the view that declares the toolbar observes as little
-/// as it can, so the bar is not rebuilt on every terminal title or activity
-/// change.
+/// A project on its own, in a window you can put on any screen: a rail on
+/// the left (the code, then each server) and the sessions as thin tabs along
+/// the top. Like the main window it has no toolbar: what is not a shortcut
+/// is in the menu of the round buttons floating over the terminal.
 struct ProjectWindowView: View {
     @ObservedObject var model: ProjectWindowModel
 
     @EnvironmentObject private var supervisor: Supervisor
     @ObservedObject private var gitCenter = GitCenter.shared
-    @ObservedObject private var talvoPresence = TalvoCenter.shared.presence
 
     private var project: Project? {
         supervisor.projects.first { $0.id == model.projectID }
@@ -29,34 +25,12 @@ struct ProjectWindowView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 420)
-        .toolbar {
-            if let project, talvoPresence.isConfigured {
-                ToolbarItem(placement: .navigation) {
-                    TalvoToolbarButton(project: project)
-                        .id(project.id)
-                }
-            }
-            // Text size first, just left of the Git readout.
-            if let project {
-                ToolbarItem(placement: .primaryAction) {
-                    ProjectTextSizeControl(projectID: project.id)
-                }
-            }
+        // Watched while the window is open, so the Git line of the menu is
+        // right the moment it opens.
+        .background {
             if Workplace.readsProjectFiles, let root = project?.root, gitCenter.isRepository(root: root) {
-                ToolbarItem(placement: .primaryAction) {
-                    GitToolbarButton(projectRoot: root)
-                        .id(root)
-                }
-            }
-            if Workplace.watchesThisMac {
-                ToolbarItem(placement: .primaryAction) {
-                    KeepAwakeToolbarButton()
-                }
-            }
-            if Workplace.isRemote {
-                ToolbarItem(placement: .primaryAction) {
-                    HostTransfersToolbarButton()
-                }
+                GitWatch(projectRoot: root)
+                    .id(root)
             }
         }
     }
@@ -186,7 +160,7 @@ private struct ProjectWindowBody: View {
     /// The env editor and the quick terminal share the top-right corner.
     @ViewBuilder
     private var cornerPanel: some View {
-        if Workplace.readsProjectFiles, workspace.envPanelProjectID == project.id {
+        if workspace.envPanelProjectID == project.id {
             EnvEditorPanel(project: project)
                 .id(project.id)
                 .padding(.top, 10)
@@ -224,7 +198,7 @@ private struct CodeSpace: View {
             if let session = model.currentSession(in: sessions) {
                 // A new identity per session: its terminals are re-parented,
                 // the session becomes the active one and its pane gets focus.
-                SessionView(sessionID: session.id, showsSessionBar: false)
+                SessionView(sessionID: session.id)
                     .id(session.id)
             } else {
                 emptyState
@@ -261,9 +235,9 @@ private struct CodeSpace: View {
 
 // MARK: - Rail
 
-/// The window's only sidebar: icons, no labels to read. The project's mark
-/// at the top, then the code, then one entry per server with its state and
-/// port, and the way back to the main window at the bottom.
+/// The window's only sidebar: a few glyphs, no labels to read. The project's
+/// colour at the top, then the code, then one entry per server with its
+/// state and port, and the way back to the main window at the bottom.
 private struct ProjectRail: View {
     @ObservedObject var model: ProjectWindowModel
     let project: Project
@@ -329,8 +303,9 @@ private struct ProjectRail: View {
     }
 
     private var projectMark: some View {
-        NucleoIconView(LegacyProjectIcons.resolve(project.icon), size: 13)
-            .foregroundStyle(Color(hex: project.color))
+        Circle()
+            .fill(Color(hex: project.color))
+            .frame(width: 9, height: 9)
             .frame(width: 28, height: 28)
             .background {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -495,39 +470,5 @@ private struct RailIconButton: View {
         .animation(Motion.hover, value: hovering)
         .help(help)
         .accessibilityLabel(help)
-    }
-}
-
-// MARK: - Toolbar
-
-/// Bigger or smaller text in every terminal of the project at once: its
-/// sessions, its quick terminal and its servers.
-private struct ProjectTextSizeControl: View {
-    let projectID: String
-
-    @ObservedObject private var workspace = StudioWorkspace.shared
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Button {
-                workspace.adjustProjectFontSize(projectID: projectID, by: -1)
-            } label: {
-                NucleoLabel("Smaller Text", icon: .textSmaller)
-            }
-            .help("Smaller text in every terminal of this project (⌘−)")
-            Text("\(Int(workspace.projectFontSize(projectID)))")
-                .font(PortlyTypography.metric)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 22)
-                .help("Text size of this project's terminals (⌘0 goes back to the default)")
-                .accessibilityLabel("Text size \(Int(workspace.projectFontSize(projectID)))")
-            Button {
-                workspace.adjustProjectFontSize(projectID: projectID, by: 1)
-            } label: {
-                NucleoLabel("Bigger Text", icon: .textBigger)
-            }
-            .help("Bigger text in every terminal of this project (⌘+)")
-        }
     }
 }

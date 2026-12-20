@@ -125,26 +125,81 @@ final class TerminalTabTests: XCTestCase {
         let config = try JSONDecoder().decode(StudioConfig.self, from: json)
         XCTAssertEqual(config.terminalTabs, [])
         XCTAssertNil(config.activeTerminalTabID)
-        XCTAssertNil(config.terminalFontSize)
-        XCTAssertEqual(config.projectFontSizes, [:], "no project has a text size of its own yet")
     }
 
-    func testProjectTextSizesSurviveARoundTrip() throws {
-        var config = StudioConfig()
-        config.projectFontSizes = ["prj_a": 15]
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
+    func testEveryTerminalGoesBackToOneTextSize() throws {
+        // A file from before version 3: a default of 13, and sizes of their
+        // own for a session, a project and the free terminal.
+        let json = Data(#"""
+        {"version":2,"fontSize":15,"terminalFontSize":14,"projectFontSizes":{"prj_a":16},
+         "sessions":[{"id":"ses_1","projectID":"prj_a","name":"Session 1","createdAt":"2026-12-19T17:08:13Z","fontSize":11,
+                      "layout":{"leaf":{"_0":{"id":"pane_1","kind":"shell"}}}}]}
+        """#.utf8)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let decoded = try decoder.decode(StudioConfig.self, from: encoder.encode(config))
-        XCTAssertEqual(decoded.projectFontSizes, ["prj_a": 15])
+        let config = try decoder.decode(StudioConfig.self, from: json)
+        XCTAssertEqual(config.fontSize, 12, "the one size, wherever a terminal is")
+        XCTAssertEqual(StudioConfig.defaultFontSize, 12)
+        XCTAssertEqual(config.version, 3)
+        XCTAssertEqual(config.sessions.map(\.id), ["ses_1"], "the old sizes are read past, not tripped over")
+
+        // Written back, the sizes of their own are gone for good; the size
+        // set in the settings afterwards is kept.
+        var changed = config
+        changed.fontSize = 14
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let written = try encoder.encode(changed)
+        let text = String(decoding: written, as: UTF8.self)
+        XCTAssertFalse(text.contains("projectFontSizes"))
+        XCTAssertFalse(text.contains("terminalFontSize"))
+        XCTAssertEqual(try decoder.decode(StudioConfig.self, from: written).fontSize, 14)
+
+        // A version 1 file keeps its number until the workspace has rebuilt
+        // its activity dates, but its text size is reset all the same.
+        let old = try decoder.decode(StudioConfig.self, from: Data(#"{"version":1,"fontSize":16,"sessions":[]}"#.utf8))
+        XCTAssertEqual(old.fontSize, 12)
+        XCTAssertEqual(old.version, 1)
+    }
+
+    func testTheSidebarReadsAsOneListOfSessions() {
+        func session(_ id: String, _ project: String) -> TerminalSession {
+            TerminalSession(id: id, projectID: project, name: id, layout: .leaf(TerminalPaneConfig(kind: .shell)))
+        }
+        // Stored in the order they were made; the sidebar groups them by
+        // project, in the projects' own order.
+        let sessions = [session("a1", "a"), session("b1", "b"), session("a2", "a"), session("c1", "c"), session("b2", "b")]
+        let order = SidebarSessions.ordered(projectIDs: ["b", "a", "archived"], sessions: sessions)
+        XCTAssertEqual(order, ["b1", "b2", "a1", "a2"], "a project out of the sidebar has no place in the count")
+
+        // ⌘⇧] and ⌘⇧[ walk it and wrap around.
+        XCTAssertEqual(SidebarSessions.adjacent(to: "b2", by: 1, in: order), "a1")
+        XCTAssertEqual(SidebarSessions.adjacent(to: "a2", by: 1, in: order), "b1")
+        XCTAssertEqual(SidebarSessions.adjacent(to: "b1", by: -1, in: order), "a2")
+        XCTAssertEqual(SidebarSessions.adjacent(to: nil, by: 1, in: order), "b1")
+        XCTAssertEqual(SidebarSessions.adjacent(to: "gone", by: -1, in: order), "a2")
+        XCTAssertNil(SidebarSessions.adjacent(to: "b1", by: 1, in: []))
+    }
+
+    func testAClosedSessionHandsOverToItsNeighbour() {
+        let before = ["a", "b", "c", "d"]
+        // The one that slides into its place: the next one down.
+        XCTAssertEqual(SidebarSessions.successor(of: "b", before: before, after: ["a", "c", "d"]), "c")
+        // The last one closed: the one above.
+        XCTAssertEqual(SidebarSessions.successor(of: "d", before: before, after: ["a", "b", "c"]), "c")
+        // Its whole project went with it: the nearest one still there.
+        XCTAssertEqual(SidebarSessions.successor(of: "b", before: before, after: ["a", "d"]), "d")
+        XCTAssertEqual(SidebarSessions.successor(of: "c", before: before, after: ["a"]), "a")
+        // Nothing left: nothing to show.
+        XCTAssertNil(SidebarSessions.successor(of: "a", before: ["a"], after: []))
+        // One the list never held (shown from elsewhere): the top of the list.
+        XCTAssertEqual(SidebarSessions.successor(of: "x", before: before, after: before), "a")
     }
 
     func testTabsSurviveARoundTrip() throws {
         var config = StudioConfig()
         config.terminalTabs = [TerminalTab(id: "tab_1", name: "Deploy", lastDirectory: "/Users/me/app")]
         config.activeTerminalTabID = "tab_1"
-        config.terminalFontSize = 15
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let decoder = JSONDecoder()
@@ -153,7 +208,6 @@ final class TerminalTabTests: XCTestCase {
         XCTAssertEqual(decoded.terminalTabs.map(\.name), ["Deploy"])
         XCTAssertEqual(decoded.terminalTabs.first?.lastDirectory, "/Users/me/app")
         XCTAssertEqual(decoded.activeTerminalTabID, "tab_1")
-        XCTAssertEqual(decoded.terminalFontSize, 15)
     }
 }
 

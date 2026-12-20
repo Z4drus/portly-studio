@@ -2,28 +2,31 @@ import AppKit
 import PortlyCore
 import SwiftUI
 
-/// The `.env*` files at a project root: `.env` first, then its variants, then
-/// the example.
+/// One of the `.env*` files at a project root: on this Mac's disk, or on the
+/// host in the remote variant.
 struct EnvFile: Identifiable, Hashable {
-    let url: URL
-    var id: String { url.path }
-    var name: String { url.lastPathComponent }
+    /// The project's folder, as the machine that holds it spells it.
+    let root: String
+    let name: String
+
+    var id: String { path }
+    var path: String { root.hasSuffix("/") ? root + name : root + "/" + name }
+    /// Where the file is on this Mac. Meaningless for a file of the host.
+    var url: URL { URL(fileURLWithPath: path) }
     var isExample: Bool { name.contains("example") || name.contains("sample") || name.contains("template") }
 
-    static func scan(root: String) -> [EnvFile] {
-        let directory = URL(fileURLWithPath: NSString(string: root).expandingTildeInPath)
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        ) else { return [] }
-        let files = entries.filter { url in
-            let name = url.lastPathComponent
-            guard name == ".env" || name.hasPrefix(".env.") else { return false }
-            return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        }
-        return files
-            .map(EnvFile.init(url:))
+    /// `.env`, or `.env.` and something: nothing else is listed, read or
+    /// written by the editor, whatever a host answers.
+    static func isEnvName(_ name: String) -> Bool {
+        (name == ".env" || (name.hasPrefix(".env.") && name.count > 5))
+            && !name.contains("/") && !name.contains("\0") && name.utf8.count <= 255
+    }
+
+    /// `.env` first, then its variants, then the examples.
+    static func ordered(_ names: [String], root: String) -> [EnvFile] {
+        names
+            .filter(isEnvName)
+            .map { EnvFile(root: root, name: $0) }
             .sorted { lhs, rhs in
                 if lhs.name == ".env" { return true }
                 if rhs.name == ".env" { return false }
@@ -31,12 +34,129 @@ struct EnvFile: Identifiable, Hashable {
                 return lhs.name < rhs.name
             }
     }
+
+    /// The files at a root on this Mac's disk.
+    static func scan(root: String) -> [EnvFile] {
+        let expanded = NSString(string: root).expandingTildeInPath
+        let directory = URL(fileURLWithPath: expanded)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
+        ) else { return [] }
+        let names = entries
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+            .map(\.lastPathComponent)
+        return ordered(names, root: expanded)
+    }
+}
+
+/// Reads and writes a project's `.env` files where the project lives: this
+/// Mac's disk for the local app, the host for the remote one, over the same
+/// shared connection its terminals use. The editor is the same either way.
+///
+/// On the host, a file is only ever named by the project's root and a name
+/// that passed `EnvFile.isEnvName`; its content goes and comes on standard
+/// input and output, never through a shell, and is never logged.
+enum EnvFileAccess {
+    struct Failure: Error, Equatable {
+        var message: String
+    }
+
+    // MARK: Scripts, on the host
+
+    /// Argument: the project root. Prints the `.env*` files there, one a line.
+    static let listScript = #"""
+    cd -- "$1" 2>/dev/null || { echo "Not a folder on the host: $1" >&2; exit 2; }
+    for entry in .env .env.*; do
+      [ -f "$entry" ] && printf '%s\n' "$entry"
+    done
+    exit 0
+    """#
+
+    /// Arguments: the project root and the file's name. Prints the file.
+    static let readScript = #"""
+    FILE="$1/$2"
+    [ -f "$FILE" ] || { echo "$2 is no longer there" >&2; exit 2; }
+    cat -- "$FILE"
+    """#
+
+    /// Arguments: the project root, the file's name, and `new` when the file
+    /// must not exist yet. Standard input: its content. Written aside, then
+    /// moved into place in one step, so a server reading it never finds half
+    /// a file; an existing file keeps its permissions, a new one is the
+    /// user's alone, as secrets should be.
+    static let writeScript = #"""
+    FILE="$1/$2"
+    [ -d "$1" ] || { echo "Not a folder on the host: $1" >&2; exit 2; }
+    if [ "$3" = new ] && { [ -e "$FILE" ] || [ -L "$FILE" ]; }; then
+      echo "$2 already exists" >&2
+      exit 3
+    fi
+    umask 077
+    PART="$FILE.portly.$$"
+    cat > "$PART" || { rm -f "$PART"; echo "$2 could not be written" >&2; exit 1; }
+    if [ -f "$FILE" ]; then
+      MODE=$(stat -f %Lp "$FILE" 2>/dev/null || stat -c %a "$FILE" 2>/dev/null)
+      [ -n "$MODE" ] && chmod "$MODE" "$PART"
+    fi
+    mv -f "$PART" "$FILE" || { rm -f "$PART"; echo "$2 could not be written" >&2; exit 1; }
+    """#
+
+    // MARK: Access
+
+    static func list(root: String) async -> Result<[EnvFile], Failure> {
+        guard Workplace.isRemote else { return .success(EnvFile.scan(root: root)) }
+        let result = await RemoteHost.shared.run(script: listScript, arguments: [root])
+        guard result.succeeded else { return .failure(Failure(message: result.failureSummary)) }
+        let names = result.stdout.split(whereSeparator: \.isNewline).map(String.init)
+        return .success(EnvFile.ordered(names, root: root))
+    }
+
+    static func read(_ file: EnvFile) async -> Result<String, Failure> {
+        guard EnvFile.isEnvName(file.name) else { return .failure(Failure(message: "Not an environment file.")) }
+        guard Workplace.isRemote else {
+            do {
+                return .success(try String(contentsOf: file.url, encoding: .utf8))
+            } catch {
+                return .failure(Failure(message: error.localizedDescription))
+            }
+        }
+        let result = await RemoteHost.shared.run(script: readScript, arguments: [file.root, file.name])
+        return result.succeeded ? .success(result.stdout) : .failure(Failure(message: result.failureSummary))
+    }
+
+    /// Writes `content` to the file. With `mustBeNew`, a file already there
+    /// is left alone and the write fails.
+    static func write(_ content: String, to file: EnvFile, mustBeNew: Bool = false) async -> Result<Void, Failure> {
+        guard EnvFile.isEnvName(file.name) else { return .failure(Failure(message: "Not an environment file.")) }
+        guard Workplace.isRemote else {
+            if mustBeNew, FileManager.default.fileExists(atPath: file.path) {
+                return .failure(Failure(message: "\(file.name) already exists"))
+            }
+            do {
+                try content.write(to: file.url, atomically: true, encoding: .utf8)
+                return .success(())
+            } catch {
+                return .failure(Failure(message: error.localizedDescription))
+            }
+        }
+        let result = await RemoteHost.shared.run(
+            script: writeScript,
+            arguments: [file.root, file.name, mustBeNew ? "new" : "keep"],
+            input: Data(content.utf8)
+        )
+        return result.succeeded ? .success(()) : .failure(Failure(message: result.failureSummary))
+    }
 }
 
 // MARK: - Panel
 
 /// Environment files in a floating panel, the same shape as the quick
 /// terminal: pick a file from the tabs, edit with dotenv colouring, ⌘S saves.
+/// In the remote variant the files are the host's, read and written over the
+/// connection its terminals use: a variable is set from this Mac without a
+/// trip through `vim` in a terminal.
 struct EnvEditorPanel: View {
     let project: Project
 
@@ -48,6 +168,10 @@ struct EnvEditorPanel: View {
     @State private var original = ""
     @State private var status: String?
     @State private var errorMessage: String?
+    /// True until the files have been listed once.
+    @State private var isLoading = true
+    /// Readings and writings under way: more than a blink on a remote link.
+    @State private var pending = 0
     @State private var size: CGSize = .zero
     @State private var dragStartSize: CGSize?
 
@@ -58,7 +182,11 @@ struct EnvEditorPanel: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if selected != nil {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if selected != nil {
                 EnvHighlightingEditor(text: $text, monospace: monospace)
             } else {
                 emptyState
@@ -79,11 +207,9 @@ struct EnvEditorPanel: View {
         .overlay(alignment: .bottomLeading) { resizeHandle }
         .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
         .shadow(color: .black.opacity(0.1), radius: 4, y: 2)
-        .onAppear {
-            size = workspace.config.envPanelSize
-            reload()
-        }
-        .alert("Unable to write the file", isPresented: Binding(
+        .onAppear { size = workspace.config.envPanelSize }
+        .task { await reload() }
+        .alert("The environment file could not be read or written", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
         )) {
@@ -115,6 +241,15 @@ struct EnvEditorPanel: View {
 
             Spacer(minLength: 4)
 
+            if pending > 0 {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                    .frame(width: 16, height: 16)
+                    .transition(.opacity)
+                    .accessibilityLabel(Workplace.isRemote ? "Talking to the host" : "Working")
+            }
+
             Toggle(isOn: $monospace) {
                 NucleoIconView(.textSize, size: 12)
             }
@@ -133,7 +268,7 @@ struct EnvEditorPanel: View {
     private func tab(_ file: EnvFile) -> some View {
         let isSelected = selected?.id == file.id
         return Button {
-            select(file)
+            Task { await select(file) }
         } label: {
             HStack(spacing: 5) {
                 NucleoIconView(file.isExample ? .file : .key, size: 10)
@@ -154,25 +289,25 @@ struct EnvEditorPanel: View {
         }
         .buttonStyle(.plain)
         .animation(Motion.hover, value: isSelected)
-        .help(file.url.path)
+        .help(file.path)
     }
 
     private var createMenu: some View {
         Menu {
             if !files.contains(where: { $0.name == ".env" }) {
                 if let example = files.first(where: \.isExample) {
-                    Button("Create .env from \(example.name)") { create(named: ".env", from: example) }
+                    Button("Create .env from \(example.name)") { Task { await create(named: ".env", from: example) } }
                 }
-                Button("Create empty .env") { create(named: ".env") }
+                Button("Create empty .env") { Task { await create(named: ".env") } }
             }
             if !files.contains(where: { $0.name == ".env.local" }) {
-                Button("Create .env.local") { create(named: ".env.local") }
+                Button("Create .env.local") { Task { await create(named: ".env.local") } }
             }
             if !files.contains(where: { $0.name == ".env.example" }) {
                 if let env = files.first(where: { $0.name == ".env" }) {
-                    Button("Create .env.example from .env (values stripped)") { createExample(from: env) }
+                    Button("Create .env.example from .env (values stripped)") { Task { await createExample(from: env) } }
                 }
-                Button("Create empty .env.example") { create(named: ".env.example") }
+                Button("Create empty .env.example") { Task { await create(named: ".env.example") } }
             }
         } label: {
             NucleoIconView(.plus, size: 11)
@@ -207,7 +342,7 @@ struct EnvEditorPanel: View {
             Text(files.isEmpty ? "No .env files at the project root." : "Pick a file above.")
                 .foregroundStyle(.secondary)
             if files.isEmpty {
-                Button("Create .env") { create(named: ".env") }
+                Button("Create .env") { Task { await create(named: ".env") } }
                     .controlSize(.small)
             }
         }
@@ -217,7 +352,13 @@ struct EnvEditorPanel: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if let selected {
-                Text(NSString(string: selected.url.path).abbreviatingWithTildeInPath)
+                if Workplace.isRemote {
+                    NucleoIconView(.server, size: 10)
+                        .foregroundStyle(RemoteTint.color)
+                        .help("A file on \(RemoteHost.shared.alias)")
+                        .accessibilityLabel("On the host")
+                }
+                Text(Workplace.isRemote ? selected.path : NSString(string: selected.path).abbreviatingWithTildeInPath)
                     .font(PortlyTypography.metadata)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -239,14 +380,16 @@ struct EnvEditorPanel: View {
                 } label: {
                     NucleoLabel("Copy", icon: .copy, size: 11)
                 }
-                Button {
-                    if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.url]) }
-                } label: {
-                    NucleoLabel("Reveal", icon: .folder, size: 11)
+                if Workplace.readsProjectFiles {
+                    Button {
+                        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.url]) }
+                    } label: {
+                        NucleoLabel("Reveal", icon: .folder, size: 11)
+                    }
                 }
                 Button("Revert") { text = original }
                     .disabled(!isDirty)
-                Button("Save") { save() }
+                Button("Save") { Task { await save() } }
                     .keyboardShortcut("s", modifiers: .command)
                     .buttonStyle(.borderedProminent)
                     .disabled(!isDirty)
@@ -285,70 +428,116 @@ struct EnvEditorPanel: View {
 
     // MARK: Actions
 
+    /// What is typed is never thrown away by closing: it is saved first, and
+    /// the panel stays if that fails.
     private func close() {
-        if isDirty { save() }
-        workspace.envPanelProjectID = nil
-    }
-
-    private func reload() {
-        files = EnvFile.scan(root: project.root)
-        if let selected, let refreshed = files.first(where: { $0.id == selected.id }) {
-            select(refreshed)
-        } else {
-            select(files.first)
+        Task {
+            if isDirty, await !save() { return }
+            workspace.envPanelProjectID = nil
         }
     }
 
-    private func select(_ file: EnvFile?) {
-        if isDirty { save() }
-        selected = file
+    /// Runs one reading or writing, with the header's spinner on meanwhile.
+    private func working<Value>(_ operation: () async -> Value) async -> Value {
+        pending += 1
+        defer { pending -= 1 }
+        return await operation()
+    }
+
+    private func reload() async {
+        let listed = await working { await EnvFileAccess.list(root: project.root) }
+        isLoading = false
+        switch listed {
+        case .success(let found):
+            files = found
+            await select(found.first { $0.id == selected?.id } ?? found.first, savingFirst: false)
+        case .failure(let failure):
+            errorMessage = failure.message
+        }
+    }
+
+    private func select(_ file: EnvFile?, savingFirst: Bool = true) async {
+        if savingFirst, isDirty, await !save() { return }
         guard let file else {
+            selected = nil
             text = ""
             original = ""
             return
         }
-        let content = (try? String(contentsOf: file.url, encoding: .utf8)) ?? ""
-        text = content
-        original = content
-    }
-
-    private func save() {
-        guard let selected, isDirty else { return }
-        do {
-            try text.write(to: selected.url, atomically: true, encoding: .utf8)
-            original = text
-            flash("Saved")
-        } catch {
-            errorMessage = error.localizedDescription
+        switch await working({ await EnvFileAccess.read(file) }) {
+        case .success(let content):
+            selected = file
+            text = content
+            original = content
+        case .failure(let failure):
+            errorMessage = failure.message
         }
     }
 
-    private func create(named name: String, from template: EnvFile? = nil) {
-        let content = template.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) } ?? ""
-        write(name: name, content: content)
+    /// True when there was nothing to save, or it was saved.
+    @discardableResult
+    private func save() async -> Bool {
+        guard let selected, isDirty else { return true }
+        let content = text
+        switch await working({ await EnvFileAccess.write(content, to: selected) }) {
+        case .success:
+            // What was typed while the write travelled is still unsaved.
+            original = content
+            flash("Saved")
+            return true
+        case .failure(let failure):
+            errorMessage = failure.message
+            return false
+        }
+    }
+
+    private func create(named name: String, from template: EnvFile? = nil) async {
+        var content = ""
+        if let template {
+            switch await working({ await EnvFileAccess.read(template) }) {
+            case .success(let found): content = found
+            case .failure(let failure):
+                errorMessage = failure.message
+                return
+            }
+        }
+        await write(name: name, content: content)
     }
 
     /// `.env.example` from `.env`: same keys and comments, values blanked.
-    private func createExample(from env: EnvFile) {
-        let content = (try? String(contentsOf: env.url, encoding: .utf8)) ?? ""
+    private func createExample(from env: EnvFile) async {
+        // The file on screen may hold changes not saved yet: the example is
+        // made from what is typed, not from what was last written.
+        let content: String
+        if env.id == selected?.id {
+            content = text
+        } else {
+            switch await working({ await EnvFileAccess.read(env) }) {
+            case .success(let found): content = found
+            case .failure(let failure):
+                errorMessage = failure.message
+                return
+            }
+        }
         let stripped = content.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.hasPrefix("#"), let equals = line.firstIndex(of: "=") else { return String(line) }
             return String(line[..<equals]) + "="
         }.joined(separator: "\n")
-        write(name: ".env.example", content: stripped)
+        await write(name: ".env.example", content: stripped)
     }
 
-    private func write(name: String, content: String) {
-        let root = URL(fileURLWithPath: NSString(string: project.root).expandingTildeInPath)
-        let url = root.appendingPathComponent(name)
-        guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            try content.write(to: url, atomically: true, encoding: .utf8)
-            files = EnvFile.scan(root: project.root)
-            select(files.first { $0.url == url })
-        } catch {
-            errorMessage = error.localizedDescription
+    private func write(name: String, content: String) async {
+        let root = Workplace.isRemote ? project.root : NSString(string: project.root).expandingTildeInPath
+        let file = EnvFile(root: root, name: name)
+        switch await working({ await EnvFileAccess.write(content, to: file, mustBeNew: true) }) {
+        case .success:
+            if case .success(let found) = await working({ await EnvFileAccess.list(root: project.root) }) {
+                files = found
+            }
+            await select(files.first { $0.name == name })
+        case .failure(let failure):
+            errorMessage = failure.message
         }
     }
 

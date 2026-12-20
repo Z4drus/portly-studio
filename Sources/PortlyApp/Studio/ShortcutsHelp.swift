@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// The shortcut cheat sheet behind the ⓘ button: three short groups, keycaps
-/// drawn like the keyboard, nothing else.
+/// The shortcut cheat sheet, from the menu of the round buttons: a few short
+/// groups, keycaps drawn like the keyboard, nothing else. Splitting, zooming
+/// and walking the sessions have no button anywhere: this is where they are
+/// learnt.
 struct ShortcutsHelpPopover: View {
     private struct Row {
         let title: String
@@ -14,43 +16,47 @@ struct ShortcutsHelpPopover: View {
     }
 
     private let groups: [Group] = [
+        Group(title: "Sessions", rows: [
+            Row(title: "New session", keys: ["⌘", "N"]),
+            Row(title: "Jump to a session", keys: ["⌘", "1", "…", "⌘", "9"]),
+            Row(title: "Next / previous", keys: ["⇧", "⌘", "]", "·", "⇧", "⌘", "["]),
+            Row(title: "Find a project", keys: ["⌘", "F"]),
+            Row(title: "Show or hide the sidebar", keys: ["⌃", "⌘", "S"]),
+        ]),
         Group(title: "Terminals", rows: [
-            Row(title: "New coding session", keys: ["⌘", "N"]),
             Row(title: "Split right", keys: ["⌘", "D"]),
             Row(title: "Split left", keys: ["⌥", "⌘", "D"]),
             Row(title: "Split down", keys: ["⇧", "⌘", "D"]),
             Row(title: "New shell terminal", keys: ["⌘", "T"]),
             Row(title: "New agent terminal", keys: ["⇧", "⌘", "T"]),
+            Row(title: "Next / previous", keys: ["⌘", "]", "·", "⌘", "["]),
+            Row(title: "Zoom the terminal", keys: ["⇧", "⌘", "↩"]),
+            Row(title: "Start over (new chat)", keys: ["⇧", "⌘", "R"]),
+            Row(title: "Clear terminal", keys: ["⌘", "K"]),
             Row(title: "Close terminal", keys: ["⌘", "W"]),
         ]),
-        Group(title: "Focus & view", rows: [
-            Row(title: "Zoom the terminal", keys: ["⇧", "⌘", "↩"]),
-            Row(title: "Next / previous terminal", keys: ["⌘", "]", "·", "⌘", "["]),
-            Row(title: "Bigger / smaller text", keys: ["⌘", "+", "·", "⌘", "−"]),
-            Row(title: "Default text size", keys: ["⌘", "0"]),
-            Row(title: "Clear terminal", keys: ["⌘", "K"]),
-        ]),
-        Group(title: "Panels", rows: Workplace.isRemote
+        Group(title: "Panels", rows: [
+            Row(title: "Quick terminal", keys: ["⌘", "J"]),
+            Row(title: "Environment files", keys: ["⇧", "⌘", "E"]),
+            Row(title: "Things to-dos", keys: ["⌥", "⌘", "T"]),
+        ] + (Workplace.isRemote
             ? [
-                Row(title: "Quick terminal", keys: ["⌘", "J"]),
                 Row(title: "Write a prompt on this Mac", keys: ["⌘", "I"]),
                 Row(title: "Paste a picture", keys: ["⌃", "V"]),
             ]
-            : [
-                Row(title: "Quick terminal", keys: ["⌘", "J"]),
-                Row(title: "Environment files", keys: ["⇧", "⌘", "E"]),
-            ]),
+            : [])),
         Group(title: "Free terminal", rows: [
             Row(title: "New tab", keys: ["⌘", "T"]),
             Row(title: "Close tab", keys: ["⌘", "W"]),
-            Row(title: "Next / previous tab", keys: ["⌘", "]", "·", "⌘", "["]),
-            Row(title: "Jump to a tab", keys: ["⌘", "1", "…", "⌘", "9"]),
-        ]),
-        Group(title: "Project window", rows: [
-            Row(title: "New session tab", keys: ["⌘", "N"]),
-            Row(title: "Jump to a session", keys: ["⌘", "1", "…", "⌘", "9"]),
+            Row(title: "Next / previous", keys: ["⌘", "]", "·", "⌘", "["]),
         ]),
     ]
+
+    /// Two columns of two groups, so the sheet stays wider than tall and
+    /// fits under the controls on a small screen.
+    private var columns: [[Group]] {
+        [[groups[0], groups[2]], [groups[1], groups[3]]]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -61,40 +67,55 @@ struct ShortcutsHelpPopover: View {
                     .font(PortlyTypography.bodyMedium)
             }
 
-            ForEach(groups, id: \.title) { group in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(group.title.uppercased())
-                        .font(PortlyTypography.label)
-                        .foregroundStyle(.tertiary)
-                        .kerning(0.6)
-                    ForEach(group.rows, id: \.title) { row in
-                        HStack(spacing: 10) {
-                            Text(row.title)
-                                .font(PortlyTypography.body)
-                            Spacer(minLength: 16)
-                            HStack(spacing: 3) {
-                                ForEach(Array(row.keys.enumerated()), id: \.offset) { _, key in
-                                    if key == "·" || key == "…" {
-                                        Text(key == "·" ? "or" : "to")
-                                            .font(PortlyTypography.metadata)
-                                            .foregroundStyle(.tertiary)
-                                            .padding(.horizontal, 2)
-                                    } else {
-                                        KeyCap(key)
-                                    }
-                                }
-                            }
+            HStack(alignment: .top, spacing: 28) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(column, id: \.title) { group in
+                            groupView(group)
                         }
                     }
+                    .frame(width: 290, alignment: .leading)
                 }
             }
 
-            Text("Drop files anywhere on a project to copy them to its root.")
+            Text("Drop files anywhere on a project to copy them to its root. Splitting, zooming and jumping between sessions have no button: they live here.")
                 .font(PortlyTypography.metadata)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
-        .frame(width: 330)
+        .frame(width: 640)
+    }
+
+    private func groupView(_ group: Group) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(group.title.uppercased())
+                .font(PortlyTypography.label)
+                .foregroundStyle(.tertiary)
+                .kerning(0.6)
+            ForEach(group.rows, id: \.title) { row in
+                HStack(spacing: 10) {
+                    Text(row.title)
+                        .font(PortlyTypography.body)
+                        .lineLimit(1)
+                    Spacer(minLength: 12)
+                    HStack(spacing: 3) {
+                        ForEach(Array(row.keys.enumerated()), id: \.offset) { _, key in
+                            if key == "·" || key == "…" {
+                                Text(key == "·" ? "or" : "to")
+                                    .font(PortlyTypography.metadata)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 2)
+                                    .fixedSize()
+                            } else {
+                                KeyCap(key)
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
+        }
     }
 }
 
@@ -109,9 +130,9 @@ struct KeyCap: View {
         Text(label)
             .font(.system(size: 11, weight: .medium, design: .rounded))
             .monospacedDigit()
-            .frame(minWidth: 22)
+            .frame(minWidth: 12)
             .padding(.horizontal, 5)
-            .frame(height: 22)
+            .frame(height: 21)
             .background {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.primary.opacity(0.06))

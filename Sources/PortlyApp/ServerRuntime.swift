@@ -276,15 +276,13 @@ final class ServerRuntime: NSObject, ObservableObject, LocalProcessDelegate, Ter
         return view
     }
 
-    /// The server terminal's text size: the project's own when its window
-    /// set one, else the size server output has always used.
-    static let defaultTerminalFontSize: CGFloat = 13
+    /// The server terminal's text size: the one every terminal has, set in
+    /// the settings.
     private var terminalFontSize: CGFloat {
-        StudioWorkspace.shared.config.projectFontSizes[projectID].map { CGFloat($0) }
-            ?? Self.defaultTerminalFontSize
+        CGFloat(StudioWorkspace.shared.config.fontSize)
     }
 
-    /// Re-reads the project's text size, after its window changed it.
+    /// Re-reads the text size, after the settings changed it.
     func applyTerminalFontSize() {
         let size = terminalFontSize
         guard let terminal, terminal.font.pointSize != size else { return }

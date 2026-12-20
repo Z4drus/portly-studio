@@ -22,21 +22,20 @@ struct StudioCommands: Commands {
             Button("Previous Terminal") { StudioWorkspace.shared.perform(.focusPrevious) }
                 .keyboardShortcut("[", modifiers: .command)
             Divider()
-            Button("Bigger Text") { StudioWorkspace.shared.perform(.biggerText) }
-                .keyboardShortcut("=", modifiers: .command)
-            Button("Smaller Text") { StudioWorkspace.shared.perform(.smallerText) }
-                .keyboardShortcut("-", modifiers: .command)
-            Button("Default Text Size") { StudioWorkspace.shared.perform(.resetText) }
-                .keyboardShortcut("0", modifiers: .command)
+            // ⌘1…⌘9 jump straight to a session; these two walk the sidebar.
+            Button("Next Session") { StudioWorkspace.shared.perform(.nextSession) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Session") { StudioWorkspace.shared.perform(.previousSession) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
             Divider()
+            Button("Start Over (New Chat)") { StudioWorkspace.shared.perform(.resetPane) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
             Button("Clear Terminal") { StudioWorkspace.shared.perform(.clearTerminal) }
                 .keyboardShortcut("k", modifiers: .command)
             Button("Quick Terminal") { StudioWorkspace.shared.perform(.toggleQuickTerminal) }
                 .keyboardShortcut("j", modifiers: .command)
-            if Workplace.readsProjectFiles {
-                Button("Environment Files…") { StudioWorkspace.shared.perform(.editEnvironment) }
-                    .keyboardShortcut("e", modifiers: [.command, .shift])
-            }
+            Button("Environment Files…") { StudioWorkspace.shared.perform(.editEnvironment) }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
             if Workplace.isRemote {
                 Divider()
                 Button("Write Prompt on This Mac") { StudioWorkspace.shared.perform(.draftPrompt) }

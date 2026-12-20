@@ -69,18 +69,11 @@ final class UsageViewTests: XCTestCase {
         }
     }
 
-    func testSidebarSectionRendersCollapsedAndExpanded() {
-        let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: "usage.sidebarExpanded")
-        defer { defaults.set(previous, forKey: "usage.sidebarExpanded") }
-
-        defaults.set(false, forKey: "usage.sidebarExpanded")
-        let collapsed = host(UsageSidebarSection().frame(width: 250), width: 250, height: 60)
-        XCTAssertEqual(collapsed.fittingSize.height, 32, accuracy: 1)
-
-        defaults.set(true, forKey: "usage.sidebarExpanded")
-        let expanded = host(UsageSidebarSection().frame(width: 250), width: 250, height: 400)
-        XCTAssertGreaterThan(expanded.fittingSize.height, 32)
+    func testTheSidebarButtonIsNoTallerThanItsNeighbours() {
+        // Hidden or shown (the readings are the app's own), it never takes
+        // more than one low button's height at the foot of the sidebar.
+        let button = host(UsageSidebarButton(), width: 120, height: 40)
+        XCTAssertLessThanOrEqual(button.fittingSize.height, SidebarFootButton<EmptyView>.height + 0.5)
     }
 
     /// The settings screen is deliberately not hosted here: listing the

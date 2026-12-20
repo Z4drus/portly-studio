@@ -16,9 +16,11 @@ enum StudioCommand: Equatable {
     case toggleZoom
     case focusNext
     case focusPrevious
-    case biggerText
-    case smallerText
-    case resetText
+    /// The session below or above in the sidebar, wrapping around.
+    case nextSession
+    case previousSession
+    /// A new conversation in the focused terminal, at once.
+    case resetPane
     case toggleQuickTerminal
     case editEnvironment
     case clearTerminal
@@ -66,18 +68,14 @@ final class StudioWorkspace: ObservableObject {
     @Published private(set) var revision = 0
     /// Per-pane activity, re-evaluated every second and published on change only.
     @Published private(set) var paneActivity: [String: PaneActivity] = [:]
-    /// A sidebar double-click asked to rename this session inline.
+    /// Somebody asked to rename this session where its name shows: its row
+    /// in the sidebar, or its tab in a project window.
     @Published var renameRequest: String?
-    /// The session's toolbar menu asked to rename it in the session bar.
-    @Published var sessionBarRenameRequest: String?
     /// True while the free terminal is on screen: its tabs count as seen,
     /// and the keyboard commands go to them.
     @Published var terminalWorkspaceVisible = false
     /// The project whose Talvo mirror covers the detail area.
     @Published var talvoPanelProjectID: String?
-    /// Projects folded in the sidebar. Never saved: every project comes back
-    /// unfolded at launch, its fresh session in view.
-    @Published var collapsedProjects: Set<String> = []
     private var preparedSessions = false
     private var preparedSidebar = false
     /// The project of each session put away at launch, so a selection
@@ -161,15 +159,15 @@ final class StudioWorkspace: ObservableObject {
         mutate { config in
             config.projectActivity = config.projectActivity.filter { known.contains($0.key) }
             config.archivedProjects.formIntersection(known)
-            if config.version < StudioConfig.currentVersion {
+            if config.version < 2 {
                 for (projectID, date) in exchanges { config.projectActivity[projectID] = date }
-                config.version = StudioConfig.currentVersion
             } else {
                 for (projectID, date) in exchanges where date > (config.projectActivity[projectID] ?? .distantPast) {
                     config.projectActivity[projectID] = date
                 }
             }
             config.projectOrder = SidebarVisibility.complete(config.projectOrder, projects: projects)
+            config.version = StudioConfig.currentVersion
         }
         autoArchiveIdleProjects()
     }
@@ -474,8 +472,6 @@ final class StudioWorkspace: ObservableObject {
         config.terminalTabs.first { $0.id == config.activeTerminalTabID } ?? config.terminalTabs.first
     }
 
-    var terminalFontSize: Double { config.terminalFontSize ?? config.fontSize }
-
     /// True while a free-terminal shell is streaming output, for the sidebar.
     var isTerminalWorkspaceWorking: Bool {
         config.terminalTabs.contains { activity(for: $0.id) == .working }
@@ -498,11 +494,6 @@ final class StudioWorkspace: ObservableObject {
             mutate { $0.activeTerminalTabID = id }
         }
         DispatchQueue.main.async { self.tabRuntimes[id]?.focus() }
-    }
-
-    func selectTerminalTab(at index: Int) {
-        guard config.terminalTabs.indices.contains(index) else { return }
-        selectTerminalTab(config.terminalTabs[index].id)
     }
 
     func selectAdjacentTerminalTab(offset: Int) {
@@ -553,17 +544,6 @@ final class StudioWorkspace: ObservableObject {
         moveTerminalTab(id, onto: config.terminalTabs[index + offset].id)
     }
 
-    func adjustTerminalFontSize(by delta: Double) {
-        let next = min(max(terminalFontSize + delta, StudioConfig.minimumFontSize), StudioConfig.maximumFontSize)
-        mutate { $0.terminalFontSize = next }
-        for runtime in tabRuntimes.values { runtime.setFontSize(CGFloat(next)) }
-    }
-
-    func resetTerminalFontSize() {
-        mutate { $0.terminalFontSize = nil }
-        for runtime in tabRuntimes.values { runtime.setFontSize(CGFloat(config.fontSize)) }
-    }
-
     /// The live shell behind a tab, spawned on first request in the folder
     /// the tab was last seen in, or at home.
     func terminalTabRuntime(for tab: TerminalTab) -> TerminalPaneRuntime {
@@ -581,7 +561,7 @@ final class StudioWorkspace: ObservableObject {
             kind: .shell,
             launchCommand: nil,
             initialTitle: "Terminal",
-            fontSize: CGFloat(terminalFontSize),
+            fontSize: CGFloat(config.fontSize),
             remote: remote
         )
         runtime.onCloseShortcut = { [weak self] runtime in
@@ -634,8 +614,6 @@ final class StudioWorkspace: ObservableObject {
         guard !preparedSessions, !projects.isEmpty else { return }
         preparedSessions = true
         prepareSidebarAtLaunch(projects: projects)
-        // Folding used to be saved; it no longer is.
-        UserDefaults.standard.removeObject(forKey: "collapsedProjects")
 
         let listed = sidebarProjects(projects).map(\.id)
         if PortlyVariant.current.isRemote {
@@ -700,25 +678,26 @@ final class StudioWorkspace: ObservableObject {
             if let terminal = event.window?.firstResponder as? TerminalView {
                 TerminalOptionKey.prepare(terminal, for: event)
             }
-            guard let view = event.window?.firstResponder as? StudioTerminalView else { return event }
-            view.onKeyDown?()
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags == [.command], event.charactersIgnoringModifiers == "w",
-               let handler = view.onCloseShortcut, handler() {
-                return nil
-            }
-            // ⌘1…⌘9 jump between tabs, as in a browser: a project window's
-            // sessions, or the free terminal's tabs in the main window.
+            // ⌘1…⌘9 jump between sessions, as iTerm jumps between tabs: the
+            // sidebar's sessions counted from the top in the main window,
+            // wherever the keyboard is in it; a project window's own tabs.
             if flags == [.command], let self,
                let digit = event.charactersIgnoringModifiers.flatMap(Int.init), (1...9).contains(digit) {
                 if let model = ProjectWindowCenter.shared.model(for: event.window) {
                     model.selectSession(at: digit - 1)
                     return nil
                 }
-                if self.terminalWorkspaceVisible {
-                    self.selectTerminalTab(at: digit - 1)
+                if event.window?.identifier?.rawValue.contains(WindowOpener.mainWindowID) == true {
+                    self.selectSidebarSession(at: digit - 1)
                     return nil
                 }
+            }
+            guard let view = event.window?.firstResponder as? StudioTerminalView else { return event }
+            view.onKeyDown?()
+            if flags == [.command], event.charactersIgnoringModifiers == "w",
+               let handler = view.onCloseShortcut, handler() {
+                return nil
             }
             // keyCode 36 is Return; ⇧↩ must not send the message.
             if flags == [.shift], event.keyCode == 36, let handler = view.onShiftReturn, handler() {
@@ -751,6 +730,64 @@ final class StudioWorkspace: ObservableObject {
 
     func project(for session: TerminalSession) -> Project? {
         Supervisor.shared.projects.first { $0.id == session.projectID }
+    }
+
+    /// The sidebar's sessions read as one list, top to bottom: what ⌘1…⌘9
+    /// count in.
+    func orderedSidebarSessionIDs() -> [String] {
+        SidebarSessions.ordered(
+            projectIDs: sidebarProjects(Supervisor.shared.projects).map(\.id),
+            sessions: config.sessions
+        )
+    }
+
+    /// ⌘1…⌘9 in the main window: the session at that place in the sidebar.
+    func selectSidebarSession(at index: Int) {
+        let ids = orderedSidebarSessionIDs()
+        guard ids.indices.contains(index) else { NSSound.beep(); return }
+        navigate(to: .session(ids[index]))
+    }
+
+    /// The session below (+1) or above (-1): in the sidebar for the main
+    /// window, in the tab strip for a project window.
+    private func selectAdjacentSession(offset: Int) {
+        if let model = ProjectWindowCenter.shared.model(for: NSApp.keyWindow) {
+            let ids = sessions(for: model.projectID).map(\.id)
+            if let next = SidebarSessions.adjacent(to: model.sessionID, by: offset, in: ids) {
+                model.selectSession(next)
+            }
+            return
+        }
+        guard let next = SidebarSessions.adjacent(to: activeSessionID, by: offset, in: orderedSidebarSessionIDs()) else {
+            NSSound.beep()
+            return
+        }
+        navigate(to: .session(next))
+    }
+
+    /// What a click on a project's name opens: a session to start working
+    /// in at once. The one a launch gave the project and nobody has opened
+    /// yet is used first, so clicking twice never leaves an empty session
+    /// behind; otherwise a new one is made. The project comes back from the
+    /// archive if it was there.
+    func freshSession(projectID: String) -> TerminalSession {
+        if isArchived(projectID) {
+            unarchiveProject(projectID)
+        } else {
+            touchProject(projectID)
+        }
+        if let unused = sessions(for: projectID).first(where: isUnused) { return unused }
+        return createSession(projectID: projectID)
+    }
+
+    /// A session nothing ever happened in: one terminal, never started in
+    /// this run, not running on the host, still called "Session 3".
+    private func isUnused(_ session: TerminalSession) -> Bool {
+        session.panes.count == 1
+            && !session.isNamedByUser
+            && SessionNaming.isPlaceholder(session.name)
+            && !hasStarted(session)
+            && !isLive(session)
     }
 
     /// A dragged session tab takes the place of the one it passes over.
@@ -924,7 +961,6 @@ final class StudioWorkspace: ObservableObject {
             $0.archivedProjects.remove(projectID)
             $0.projectOrder.removeAll { $0 == projectID }
             $0.talvoLinks.removeValue(forKey: projectID)
-            $0.projectFontSizes.removeValue(forKey: projectID)
         }
     }
 
@@ -1118,10 +1154,9 @@ final class StudioWorkspace: ObservableObject {
         guard var session = session(sessionID) else { return }
         endTerminal(paneID, runtime: paneRuntimes.removeValue(forKey: paneID))
         guard let layout = session.layout.removing(paneID) else {
+            // The window that showed it moves on to the session that slides
+            // into its place (see `SidebarSessions.successor`).
             removeSession(sessionID)
-            if let project = Supervisor.shared.projects.first(where: { $0.id == session.projectID }) {
-                navigate(to: .project(project.id))
-            }
             return
         }
         session.layout = layout
@@ -1177,66 +1212,6 @@ final class StudioWorkspace: ObservableObject {
         }
     }
 
-    // MARK: - Text size
-
-    func fontSize(for session: TerminalSession) -> Double {
-        session.fontSize ?? projectFontSize(session.projectID)
-    }
-
-    /// The text size a project's terminals share, set from its window.
-    func projectFontSize(_ projectID: String) -> Double {
-        config.projectFontSizes[projectID] ?? config.fontSize
-    }
-
-    /// Bigger or smaller text in every terminal of the project at once: its
-    /// sessions, its quick terminal and its servers.
-    func adjustProjectFontSize(projectID: String, by delta: Double) {
-        let next = min(max(projectFontSize(projectID) + delta, StudioConfig.minimumFontSize), StudioConfig.maximumFontSize)
-        setProjectFontSize(projectID: projectID, to: next)
-    }
-
-    func resetProjectFontSize(projectID: String) {
-        setProjectFontSize(projectID: projectID, to: nil)
-    }
-
-    private func setProjectFontSize(projectID: String, to size: Double?) {
-        mutate { config in
-            config.projectFontSizes[projectID] = size
-            // One size for the whole project: per-session sizes give way.
-            for index in config.sessions.indices where config.sessions[index].projectID == projectID {
-                config.sessions[index].fontSize = nil
-            }
-        }
-        let applied = CGFloat(projectFontSize(projectID))
-        for session in sessions(for: projectID) {
-            for pane in session.panes { paneRuntimes[pane.id]?.setFontSize(applied) }
-        }
-        quickRuntimes[projectID]?.setFontSize(applied)
-        let supervisor = Supervisor.shared
-        for server in supervisor.projects.first(where: { $0.id == projectID })?.servers ?? [] {
-            supervisor.runtime(for: server.id)?.applyTerminalFontSize()
-        }
-    }
-
-    func adjustFontSize(sessionID: String, by delta: Double) {
-        guard let session = session(sessionID) else { return }
-        let next = min(max(fontSize(for: session) + delta, StudioConfig.minimumFontSize), StudioConfig.maximumFontSize)
-        update(sessionID) { $0.fontSize = next }
-        applyFontSize(next, to: session)
-    }
-
-    func resetFontSize(sessionID: String) {
-        guard let session = session(sessionID) else { return }
-        update(sessionID) { $0.fontSize = nil }
-        applyFontSize(projectFontSize(session.projectID), to: session)
-    }
-
-    private func applyFontSize(_ size: Double, to session: TerminalSession) {
-        for pane in session.panes {
-            paneRuntimes[pane.id]?.setFontSize(CGFloat(size))
-        }
-    }
-
     // MARK: - Runtimes
 
     /// The command a pane types on start: the preset, plus Claude's session id
@@ -1272,6 +1247,15 @@ final class StudioWorkspace: ObservableObject {
         guard let command = pane.launchCommand, !command.isEmpty else { return nil }
         let resumable = command.hasPrefix("claude") ? pane.agentSessionID : nil
         return RemoteLaunch(command: command, conversationID: resumable)
+    }
+
+    /// The project of the terminal that runs under this name on the host;
+    /// nil for a free terminal's tab or a name that is no terminal's.
+    func projectID(ofHostSession name: String) -> String? {
+        for session in config.sessions {
+            if session.panes.contains(where: { RemotePane.sessionName(for: $0.id) == name }) { return session.projectID }
+        }
+        return Supervisor.shared.projects.first { RemotePane.sessionName(for: "quick_" + $0.id) == name }?.id
     }
 
     /// Close a terminal for good. A remote one may never have been attached
@@ -1328,7 +1312,7 @@ final class StudioWorkspace: ObservableObject {
             kind: pane.kind,
             launchCommand: remote != nil ? pane.launchCommand : effectiveLaunchCommand(for: pane, projectRoot: root),
             initialTitle: pane.title ?? (pane.kind == .agent ? config.defaultAgent.shortName : "Shell"),
-            fontSize: CGFloat(fontSize(for: session)),
+            fontSize: CGFloat(config.fontSize),
             remote: remote
         )
         let sessionID = session.id
@@ -1385,7 +1369,7 @@ final class StudioWorkspace: ObservableObject {
             kind: .shell,
             launchCommand: nil,
             initialTitle: "Quick terminal",
-            fontSize: CGFloat(projectFontSize(project.id)),
+            fontSize: CGFloat(config.fontSize),
             remote: remote
         )
         quickRuntimes[project.id] = runtime
@@ -1421,9 +1405,6 @@ final class StudioWorkspace: ObservableObject {
     }
 
     func toggleEnvPanel(projectID: String) {
-        // The editor reads and writes files on this Mac's disk; a remote
-        // project has none here.
-        guard !PortlyVariant.current.isRemote else { NSSound.beep(); return }
         if envPanelProjectID == projectID {
             envPanelProjectID = nil
         } else {
@@ -1465,17 +1446,13 @@ final class StudioWorkspace: ObservableObject {
         mutate(change)
         if config.nameSessionsAfterConversations, !namedSessions { nameUnnamedSessions() }
         if config.fontSize != previousFont {
-            for session in config.sessions where session.fontSize == nil && config.projectFontSizes[session.projectID] == nil {
-                applyFontSize(config.fontSize, to: session)
-            }
-            for (projectID, runtime) in quickRuntimes where config.projectFontSizes[projectID] == nil {
-                runtime.setFontSize(CGFloat(config.fontSize))
-            }
-            if config.terminalFontSize == nil {
-                for runtime in tabRuntimes.values {
-                    runtime.setFontSize(CGFloat(config.fontSize))
-                }
-            }
+            // One size for every terminal there is: sessions, quick
+            // terminals, the free terminal's tabs and the servers.
+            let size = CGFloat(config.fontSize)
+            for runtime in paneRuntimes.values { runtime.setFontSize(size) }
+            for runtime in quickRuntimes.values { runtime.setFontSize(size) }
+            for runtime in tabRuntimes.values { runtime.setFontSize(size) }
+            for runtime in Supervisor.shared.runtimes.values { runtime.applyTerminalFontSize() }
         }
     }
 
@@ -1518,22 +1495,16 @@ final class StudioWorkspace: ObservableObject {
         case .focusPrevious:
             guard let sessionID = activeSessionID else { return }
             focusAdjacent(sessionID: sessionID, offset: -1)
-        case .biggerText, .smallerText, .resetText:
-            // In a project window the whole project changes size together.
-            if ProjectWindowCenter.shared.isKeyWindowProjectWindow, let projectID = activeProjectID {
-                if command == .resetText {
-                    resetProjectFontSize(projectID: projectID)
-                } else {
-                    adjustProjectFontSize(projectID: projectID, by: command == .biggerText ? 1 : -1)
-                }
+        case .nextSession:
+            selectAdjacentSession(offset: 1)
+        case .previousSession:
+            selectAdjacentSession(offset: -1)
+        case .resetPane:
+            guard let sessionID = activeSessionID, let paneID = session(sessionID)?.focusedPaneID else {
+                NSSound.beep()
                 return
             }
-            guard let sessionID = activeSessionID else { return }
-            if command == .resetText {
-                resetFontSize(sessionID: sessionID)
-            } else {
-                adjustFontSize(sessionID: sessionID, by: command == .biggerText ? 1 : -1)
-            }
+            resetPane(sessionID: sessionID, paneID: paneID)
         case .toggleQuickTerminal:
             toggleQuickTerminal()
         case .editEnvironment:
@@ -1571,12 +1542,9 @@ final class StudioWorkspace: ObservableObject {
             selectAdjacentTerminalTab(offset: 1)
         case .focusPrevious:
             selectAdjacentTerminalTab(offset: -1)
-        case .biggerText:
-            adjustTerminalFontSize(by: 1)
-        case .smallerText:
-            adjustTerminalFontSize(by: -1)
-        case .resetText:
-            resetTerminalFontSize()
+        case .resetPane:
+            guard let tab = activeTerminalTab else { NSSound.beep(); return true }
+            tabRuntimes[tab.id]?.restart()
         case .clearTerminal:
             guard let tab = activeTerminalTab else { return true }
             tabRuntimes[tab.id]?.clear()
@@ -1584,7 +1552,7 @@ final class StudioWorkspace: ObservableObject {
             toggleDraft(of: activeTerminalTab.flatMap { tabRuntimes[$0.id] })
         case .splitRight, .splitLeft, .splitDown, .toggleZoom:
             NSSound.beep()
-        case .newSession, .toggleQuickTerminal, .editEnvironment:
+        case .newSession, .toggleQuickTerminal, .editEnvironment, .nextSession, .previousSession:
             return false
         }
         return true
@@ -1691,6 +1659,18 @@ extension StudioWorkspace {
         if isArchived(session.projectID) { unarchiveProject(session.projectID) }
         reveal(paneID: paneID, inSession: session.id)
         return true
+    }
+
+    /// Hands the keyboard to the terminal on screen in the main window: the
+    /// session's focused one, or the free terminal's tab.
+    func focusTerminalOnScreen() {
+        DispatchQueue.main.async { [self] in
+            if terminalWorkspaceVisible, let tab = activeTerminalTab {
+                tabRuntimes[tab.id]?.focus()
+            } else if let sessionID = activeSessionID {
+                focusedRuntime(sessionID: sessionID)?.focus()
+            }
+        }
     }
 
     /// The terminal you are looking at, to link by hand.

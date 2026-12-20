@@ -1,93 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Toolbar button
-
-/// The Git readout in the toolbar, left of the mug: the branch glyph, the
-/// lines added and removed since the last commit, and how many commits wait
-/// to be pushed. Shown on every project screen whose folder is a repository.
-/// Clicking opens the popover with the files, the history and the one action
-/// that matters here: asking the agent to commit and push.
-struct GitToolbarButton: View {
-    let projectRoot: String
-
-    @ObservedObject private var monitor: GitRepositoryMonitor
-
-    init(projectRoot: String) {
-        self.projectRoot = projectRoot
-        _monitor = ObservedObject(wrappedValue: GitCenter.shared.monitor(forRoot: projectRoot))
-    }
-
-    private var summary: GitSnapshot.Summary {
-        monitor.snapshot?.summary ?? GitSnapshot.Summary(linesAdded: 0, linesRemoved: 0, ahead: 0, fileCount: 0, hasConflicts: false)
-    }
-
-    var body: some View {
-        Button {
-            let monitor = self.monitor
-            monitor.refreshNow()
-            ToolbarPopover.toggle(id: "git") {
-                GitPopoverView(monitor: monitor)
-            }
-        } label: {
-            pill
-        }
-        .help(helpText)
-        .accessibilityLabel("Git")
-        .accessibilityValue(accessibilityValue)
-        .onAppear { monitor.activate() }
-        .onDisappear { monitor.deactivate() }
-    }
-
-    private var pill: some View {
-        HStack(spacing: 7) {
-            NucleoIconView(.gitBranch, size: 14)
-                .foregroundStyle(summary.hasConflicts ? Color.orange : Color.secondary)
-
-            HStack(spacing: 6) {
-                Text("+\(summary.linesAdded)")
-                    .foregroundStyle(summary.linesAdded > 0 ? Color.green : Color.secondary.opacity(0.55))
-                Text("−\(summary.linesRemoved)")
-                    .foregroundStyle(summary.linesRemoved > 0 ? Color.red : Color.secondary.opacity(0.55))
-            }
-            .font(PortlyTypography.metric)
-            .monospacedDigit()
-
-            if summary.ahead > 0 {
-                HStack(spacing: 2) {
-                    NucleoIconView(.arrowUp, size: 9)
-                    Text("\(summary.ahead)")
-                        .font(PortlyTypography.label)
-                        .monospacedDigit()
-                }
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 5)
-                .frame(height: 16)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 2)
-        .frame(minWidth: 86, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private var helpText: String {
-        guard let snapshot = monitor.snapshot else { return "Git: reading the repository…" }
-        var parts: [String] = []
-        if let branch = snapshot.branch { parts.append("On \(branch)") }
-        parts.append(snapshot.isClean
-            ? "working tree clean"
-            : "\(snapshot.files.count) changed file\(snapshot.files.count == 1 ? "" : "s"), +\(snapshot.linesAdded) −\(snapshot.linesRemoved)")
-        if snapshot.ahead > 0 { parts.append("\(snapshot.ahead) commit\(snapshot.ahead == 1 ? "" : "s") to push") }
-        return parts.joined(separator: " · ")
-    }
-
-    private var accessibilityValue: String {
-        "\(summary.linesAdded) lines added, \(summary.linesRemoved) removed, \(summary.ahead) commits to push"
-    }
-}
-
 // MARK: - Popover
 
 /// What is going on in the repository, at a glance: branch and upstream, the
@@ -318,7 +231,7 @@ struct GitPopoverView: View {
         HStack(spacing: 10) {
             Spacer(minLength: 0)
             Button {
-                ToolbarPopover.dismiss()
+                ControlsPopover.dismiss()
                 workspace.insertIntoFocusedTerminal(GitAgentMessages.commitAndPush)
             } label: {
                 NucleoLabel("Tell the agent: commit & push", icon: .paperPlane, size: 12)

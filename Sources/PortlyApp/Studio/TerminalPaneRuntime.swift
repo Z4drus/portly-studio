@@ -175,6 +175,12 @@ final class StudioTerminalView: TerminalView {
     var onDivertKey: ((NSEvent) -> Bool)?
     private var focusObservation: NSKeyValueObservation?
 
+    /// The main window has no title bar and the terminal runs to its top
+    /// edge. A press on the first lines of text must start a selection, as
+    /// anywhere else in the terminal, not drag the window by what AppKit
+    /// still counts as its title bar.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         focusObservation = window?.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in

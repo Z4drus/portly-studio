@@ -87,6 +87,70 @@ final class RemoteLiveTests: XCTestCase {
         XCTAssertTrue(refused.message.contains("Not a folder on the host"), refused.message)
     }
 
+    func testEnvFilesAreListedReadAndWrittenOnTheHost() throws {
+        // What the editor does for a project of the host, over the real link.
+        let content = "API_KEY=\"s3cr3t$HOME `whoami`\"\nNAME='Café & Cie'\nLAST=1"
+        let created = RemoteSSH.run(
+            alias: alias, script: EnvFileAccess.writeScript,
+            arguments: [remoteRoot, ".env", "new"], input: Data(content.utf8)
+        )
+        XCTAssertTrue(created.succeeded, created.failureSummary)
+        let example = RemoteSSH.run(
+            alias: alias, script: EnvFileAccess.writeScript,
+            arguments: [remoteRoot, ".env.example", "new"], input: Data("API_KEY=\n".utf8)
+        )
+        XCTAssertTrue(example.succeeded, example.failureSummary)
+
+        let listed = RemoteSSH.run(alias: alias, script: EnvFileAccess.listScript, arguments: [remoteRoot])
+        XCTAssertTrue(listed.succeeded, listed.failureSummary)
+        let names = listed.stdout.split(whereSeparator: \.isNewline).map(String.init)
+        XCTAssertEqual(EnvFile.ordered(names, root: remoteRoot).map(\.name), [".env", ".env.example"])
+
+        let read = RemoteSSH.run(alias: alias, script: EnvFileAccess.readScript, arguments: [remoteRoot, ".env"])
+        XCTAssertTrue(read.succeeded, read.failureSummary)
+        XCTAssertEqual(read.stdout, content, "byte for byte, quotes, dollars and accents included")
+
+        // Saved again, it keeps the permissions it was given; created again, it is refused.
+        let mode = RemoteSSH.run(alias: alias, script: #"chmod 640 "$1/.env" && echo ok"#, arguments: [remoteRoot])
+        XCTAssertTrue(mode.succeeded, mode.failureSummary)
+        let saved = RemoteSSH.run(
+            alias: alias, script: EnvFileAccess.writeScript,
+            arguments: [remoteRoot, ".env", "keep"], input: Data((content + "\nMORE=2\n").utf8)
+        )
+        XCTAssertTrue(saved.succeeded, saved.failureSummary)
+        let after = RemoteSSH.run(
+            alias: alias,
+            script: #"cat "$1/.env"; printf '\n--\n'; stat -f %Lp "$1/.env" 2>/dev/null || stat -c %a "$1/.env"; ls -1A "$1""#,
+            arguments: [remoteRoot]
+        )
+        XCTAssertEqual(after.stdout, content + "\nMORE=2\n\n--\n640\n.env\n.env.example\n")
+
+        let refused = RemoteSSH.run(
+            alias: alias, script: EnvFileAccess.writeScript,
+            arguments: [remoteRoot, ".env", "new"], input: Data()
+        )
+        XCTAssertEqual(refused.status, 3)
+        XCTAssertTrue(refused.failureSummary.contains(".env already exists"), refused.failureSummary)
+    }
+
+    func testTheHostListsWhatWasShownForAFolderOrOutsideEvery() throws {
+        // Read only: whatever the host's journal holds, each scope is
+        // answered, and a folder nothing was ever shown from has nothing.
+        func listed(_ filter: [String]) throws -> ShowHistory.Listing {
+            let ran = RemoteSSH.run(
+                alias: alias, interpreter: "python3 -", script: ShowHistory.listScript,
+                arguments: ["20", String(ShowRequest.supportedVersion)] + filter
+            )
+            XCTAssertTrue(ran.succeeded, ran.failureSummary)
+            return try XCTUnwrap(ShowHistory.parse(ran.stdout))
+        }
+        XCTAssertEqual(try listed(["in", remoteRoot]).entries, [])
+        let outside = try listed(["out", remoteRoot])
+        let everything = try listed(["out"])
+        XCTAssertEqual(outside.entries.map(\.id), everything.entries.map(\.id))
+        XCTAssertGreaterThan(everything.now, 0)
+    }
+
     func testAStoppedTransferEndsAtOnce() throws {
         let large = try write(Data(count: 40_000_000), to: "large.bin")
         let flag = CancelFlag()

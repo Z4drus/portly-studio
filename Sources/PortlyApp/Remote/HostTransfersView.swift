@@ -1,59 +1,49 @@
 import AppKit
+import PortlyCore
 import SwiftUI
 
-// MARK: - In the toolbar
+// MARK: - Beside the controls
 
-/// What travels between this Mac and the host, as one ring in the toolbar:
-/// it fills while files dropped on a project go there, or while something an
-/// agent asked to show comes here. A click lists them, and under them what
-/// agents showed lately, to open again.
+/// A small ring beside a terminal's floating buttons while something travels
+/// between this Mac and the host for the project on screen: files dropped on
+/// it on their way there, or what one of its agents asked to show on its way
+/// here. Gone when nothing moves; the list itself is in the menu.
 ///
 /// Its own view, observing the transfers itself, so progress redraws this
-/// button and not the toolbar that holds it.
-struct HostTransfersToolbarButton: View {
+/// ring and nothing around it.
+struct TransfersIndicator: View {
+    let scope: TransferScope
+
     @ObservedObject private var transfers = HostTransfers.shared
+    @State private var hovering = false
 
     var body: some View {
-        Button {
-            ToolbarPopover.toggle(id: "transfers") { HostTransfersPopover() }
-        } label: {
-            HStack(spacing: 6) {
-                ZStack {
-                    if transfers.active.isEmpty {
-                        NucleoIconView(.upload, size: 14)
-                            .transition(.opacity)
-                    } else {
-                        TransferRing(fraction: transfers.overallFraction)
-                            .frame(width: 15, height: 15)
-                            .transition(.opacity)
+        let active = transfers.active(in: scope)
+        ZStack {
+            if !active.isEmpty {
+                Button {
+                    let scope = self.scope
+                    ControlsPopover.toggle(id: "transfers") { HostTransfersPopover(scope: scope) }
+                } label: {
+                    ControlDisc(hovering: hovering) {
+                        TransferRing(fraction: transfers.overallFraction(in: scope))
+                            .frame(width: 11, height: 11)
                     }
                 }
-                .frame(width: 16, height: 16)
-                if let percent {
-                    Text(percent)
-                        .font(PortlyTypography.metric)
-                        .monospacedDigit()
-                        .transition(.opacity)
-                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help(active.count == 1 ? "1 transfer with the host under way" : "\(active.count) transfers with the host under way")
+                .accessibilityLabel("Transfers with the host")
+                .accessibilityValue(percent(active) ?? "In progress")
+                .transition(.opacity.combined(with: .scale(scale: 0.6)))
             }
-            .animation(Motion.state, value: transfers.active.isEmpty)
         }
-        .help(help)
-        .accessibilityLabel("Transfers with the host")
-        .accessibilityValue(percent ?? (transfers.active.isEmpty ? "Nothing in transit" : "In progress"))
+        .animation(Motion.state, value: active.isEmpty)
     }
 
-    private var percent: String? {
-        guard !transfers.active.isEmpty, let fraction = transfers.overallFraction else { return nil }
+    private func percent(_ active: [HostTransfer]) -> String? {
+        guard !active.isEmpty, let fraction = transfers.overallFraction(in: scope) else { return nil }
         return "\(Int((fraction * 100).rounded(.down))) %"
-    }
-
-    private var help: String {
-        switch transfers.active.count {
-        case 0: return "Files sent to and brought from the host, and what its agents showed. Drop files on a project to send them to its root."
-        case 1: return "1 transfer with the host under way"
-        default: return "\(transfers.active.count) transfers with the host under way"
-        }
     }
 }
 
@@ -65,17 +55,17 @@ private struct TransferRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.18), lineWidth: 2)
+                .stroke(Color.white.opacity(0.2), lineWidth: 1.75)
             if let fraction {
                 Circle()
                     .trim(from: 0, to: max(0.03, fraction))
-                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .animation(Motion.state, value: fraction)
             } else {
                 Circle()
                     .trim(from: 0, to: 0.3)
-                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                     .rotationEffect(.degrees(turning ? 360 : 0))
                     .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: turning)
                     .onAppear { turning = true }
@@ -87,19 +77,38 @@ private struct TransferRing: View {
 
 // MARK: - The list
 
+/// What travelled for one project, and what its agents showed: files sent to
+/// its folder, things brought from it, each to find again. Another project's
+/// business is in that project's own list.
 struct HostTransfersPopover: View {
+    let scope: TransferScope
+
     @ObservedObject private var transfers = HostTransfers.shared
+    @ObservedObject private var supervisor = Supervisor.shared
+
+    /// The project's name, or what the free terminal's list is about.
+    private var scopeName: String {
+        switch scope {
+        case .project(let id): return supervisor.projects.first { $0.id == id }?.name ?? "This project"
+        case .unfiled: return "Outside projects"
+        }
+    }
 
     var body: some View {
+        let items = transfers.items(in: scope)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 NucleoIconView(.upload, size: 14)
                     .foregroundStyle(Color.accentColor)
                 Text("Transfers")
                     .font(PortlyTypography.bodyMedium)
+                Text(scopeName)
+                    .font(PortlyTypography.body)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
-                if transfers.items.contains(where: \.state.isFinished) {
-                    Button("Clear") { transfers.clearFinished() }
+                if items.contains(where: \.state.isFinished) {
+                    Button("Clear") { transfers.clearFinished(in: scope) }
                         .buttonStyle(.plain)
                         .font(PortlyTypography.caption)
                         .foregroundStyle(.secondary)
@@ -111,11 +120,13 @@ struct HostTransfersPopover: View {
 
             Divider()
 
-            if transfers.items.isEmpty {
+            if items.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Nothing in transit")
                         .font(PortlyTypography.bodyMedium)
-                    Text("Drop files or folders on a project: they go to its root on the host while you keep working, and show here on their way. What an agent there asks to show you comes through here too.")
+                    Text(scope == .unfiled
+                        ? "What an agent in a free terminal asks to show you comes through here."
+                        : "Drop files or folders on this project: they go to its root on the host while you keep working, and show here on their way. What its agents ask to show you comes through here too.")
                         .font(PortlyTypography.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -124,9 +135,9 @@ struct HostTransfersPopover: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(transfers.items) { transfer in
+                        ForEach(items) { transfer in
                             HostTransferRow(transfer: transfer) { transfers.cancel(transfer.id) }
-                            if transfer.id != transfers.items.last?.id { Divider().padding(.leading, 14) }
+                            if transfer.id != items.last?.id { Divider().padding(.leading, 14) }
                         }
                     }
                 }
@@ -135,7 +146,7 @@ struct HostTransfersPopover: View {
 
             Divider()
 
-            ShownByAgentsSection()
+            ShownByAgentsSection(scope: scope)
         }
         .frame(width: 340)
     }
@@ -143,24 +154,28 @@ struct HostTransfersPopover: View {
 
 // MARK: - What agents showed
 
-/// The last things agents on the host showed, on this Mac or on a phone that
-/// follows the same sessions, read from the journal `portly-show` keeps
-/// there. A click opens one here, as if the agent had just asked.
+/// The last things the project's agents showed, on this Mac or on a phone
+/// that follows the same sessions, read from the journal `portly-show` keeps
+/// on the host. A click opens one here, as if the agent had just asked.
 ///
 /// The host is asked when the list comes up and when it is refreshed: it is
 /// also what says whether a file is still there and a server still up.
 private struct ShownByAgentsSection: View {
+    let scope: TransferScope
+
     @ObservedObject private var center = RemoteShowCenter.shared
 
     var body: some View {
+        let history = center.histories[scope.key]
         ShownByAgentsList(
-            history: center.history,
-            failure: center.historyFailure,
-            isLoading: center.isLoadingHistory,
-            onRefresh: { Task { await center.loadHistory() } },
-            onShow: { center.showAgain($0) }
+            history: history,
+            failure: center.historyFailures[scope.key],
+            isLoading: center.loadingHistories.contains(scope.key),
+            showsOrigin: scope == .unfiled,
+            onRefresh: { Task { await center.loadHistory(scope: scope) } },
+            onShow: { center.showAgain($0, hostNow: history?.now ?? $0.createdAt) }
         )
-        .task { await center.loadHistory() }
+        .task { await center.loadHistory(scope: scope) }
     }
 }
 
@@ -170,6 +185,9 @@ struct ShownByAgentsList: View {
     let history: ShowHistory.Listing?
     let failure: RemoteFailure?
     let isLoading: Bool
+    /// Whether each entry says which folder it came from: worth a word
+    /// outside a project, a repetition inside one.
+    var showsOrigin = true
     let onRefresh: () -> Void
     let onShow: (ShownEntry) -> Void
 
@@ -208,12 +226,12 @@ struct ShownByAgentsList: View {
             }
             if let history {
                 if history.entries.isEmpty {
-                    note("Nothing yet. What an agent shows with portly-show, here or on your phone, is listed here to open again.")
+                    note("Nothing yet. What an agent shows from here with portly-show, on this Mac or on your phone, is listed to open again.")
                 } else {
                     ScrollView {
                         VStack(spacing: 1) {
                             ForEach(history.entries) { entry in
-                                ShownEntryRow(entry: entry, hostNow: history.now) { onShow(entry) }
+                                ShownEntryRow(entry: entry, hostNow: history.now, showsOrigin: showsOrigin) { onShow(entry) }
                             }
                         }
                         .padding(.horizontal, 6)
@@ -242,6 +260,7 @@ struct ShownByAgentsList: View {
 private struct ShownEntryRow: View {
     let entry: ShownEntry
     let hostNow: TimeInterval
+    var showsOrigin = true
     let action: () -> Void
 
     @State private var hovering = false
@@ -258,7 +277,8 @@ private struct ShownEntryRow: View {
     }
 
     private var facts: String {
-        [entry.origin, entry.age(hostNow: hostNow), entry.wasShownOnPhone ? "On the phone" : "Here"].joined(separator: " · ")
+        ((showsOrigin ? [entry.origin] : []) + [entry.age(hostNow: hostNow), entry.wasShownOnPhone ? "On the phone" : "Here"])
+            .joined(separator: " · ")
     }
 
     var body: some View {

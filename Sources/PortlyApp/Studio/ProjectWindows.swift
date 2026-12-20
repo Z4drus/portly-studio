@@ -166,14 +166,12 @@ final class ProjectWindowCenter: NSObject, NSWindowDelegate {
             .environmentObject(Supervisor.shared)
             .font(PortlyTypography.body)
         let controller = NSHostingController(rootView: root)
-        // The toolbar comes from SwiftUI; the title is set by the model so
-        // it always reads "project — session" whatever the screen declares.
-        controller.sceneBridgingOptions = [.toolbars]
+        // The title is set by the model, so it always reads "project —
+        // session" whatever the screen shows.
         controller.sizingOptions = [.minSize]
 
         let window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.toolbarStyle = .unified
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.identifier = NSUserInterfaceItemIdentifier(Self.identifierPrefix + projectID)
         window.isRestorable = false
         window.tabbingMode = .disallowed

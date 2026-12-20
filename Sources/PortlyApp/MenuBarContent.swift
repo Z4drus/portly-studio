@@ -89,9 +89,11 @@ struct MenuBarContent: View {
     private func projectSection(_ project: Project) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                NucleoIconView(LegacyProjectIcons.resolve(project.icon), size: 12)
-                    .foregroundStyle(Color(hex: project.color))
+                Circle()
+                    .fill(Color(hex: project.color))
+                    .frame(width: 7, height: 7)
                     .frame(width: 13)
+                    .accessibilityHidden(true)
                 Text(project.name)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)

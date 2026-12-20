@@ -1,4 +1,5 @@
 import Foundation
+import PortlyCore
 import UniformTypeIdentifiers
 
 /// What the host asks this Mac to show: a file, a folder, a page.
@@ -34,6 +35,9 @@ struct ShowRequest: Decodable, Equatable, Identifiable {
     var id: String
     var createdAt: TimeInterval
     var session: String
+    /// The folder the agent worked in when it asked: how the request is
+    /// filed under a project. Absent from requests of an older command.
+    var cwd: String?
     var action: String
     var items: [Item]
 
@@ -206,6 +210,7 @@ struct ShownEntry: Decodable, Equatable, Identifiable {
             id: id,
             createdAt: hostNow,
             session: session,
+            cwd: cwd,
             action: ShowRequest.Action.open.rawValue,
             items: availableItems.map(\.request)
         )
@@ -225,14 +230,27 @@ enum ShowHistory {
     }
 
     /// Python 3, on the host. Arguments: how many entries, counted from the
-    /// newest, and the version of them this app reads. Prints one JSON
-    /// object: the host's clock, and each entry as the command wrote it,
-    /// every item with what was found of it just now.
+    /// newest, the version of them this app reads, then which ones: `in`
+    /// and a folder (what was shown from inside it), or `out` and folders
+    /// (what was shown from outside all of them). Prints one JSON object:
+    /// the host's clock, and each entry as the command wrote it, every item
+    /// with what was found of it just now.
     static let listScript = #"""
     import json, os, socket, sys, time
     from urllib.parse import urlsplit
 
     limit, version = int(sys.argv[1]), int(sys.argv[2])
+    mode, roots = sys.argv[3], [root.rstrip("/") or "/" for root in sys.argv[4:]]
+
+    def inside(cwd, root):
+        return cwd == root or cwd.startswith(root + "/")
+
+    def wanted(entry):
+        cwd = entry.get("cwd")
+        if not isinstance(cwd, str):
+            return mode == "out"
+        within = any(inside(cwd, root) for root in roots)
+        return within if mode == "in" else not within
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     journal = os.path.join(cache, "portly", "show", "history.jsonl")
     # The journal is cut back once it weighs a megabyte: its end is enough.
@@ -284,6 +302,8 @@ enum ShowHistory {
             continue
         if not isinstance(entry, dict) or entry.get("version") != version or not isinstance(entry.get("items"), list):
             continue
+        if not wanted(entry):
+            continue
         entry["items"] = [dict(item, available=available(item)) for item in entry["items"] if isinstance(item, dict)]
         if not entry["items"]:
             continue
@@ -313,10 +333,26 @@ enum ShowHistory {
         return Listing(now: payload.now, entries: entries)
     }
 
-    static func list(on host: RemoteHost = .shared) async -> Result<Listing, RemoteFailure> {
+    /// What the script is told to keep: the entries shown from inside a
+    /// project's folder, or the ones shown from outside every project.
+    static func filterArguments(scope: TransferScope, projects: [Project]) -> [String] {
+        switch scope {
+        case .project(let id):
+            // A project that is gone has nothing: a folder nothing is in.
+            return ["in", projects.first { $0.id == id }?.root ?? "/dev/null/portly"]
+        case .unfiled:
+            return ["out"] + projects.map(\.root).filter { !$0.isEmpty }
+        }
+    }
+
+    static func list(
+        scope: TransferScope,
+        projects: [Project],
+        on host: RemoteHost = .shared
+    ) async -> Result<Listing, RemoteFailure> {
         let result = await host.run(
             script: listScript,
-            arguments: [String(limit), String(ShowRequest.supportedVersion)],
+            arguments: [String(limit), String(ShowRequest.supportedVersion)] + filterArguments(scope: scope, projects: projects),
             interpreter: "python3 -",
             timeout: 20
         )

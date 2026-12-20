@@ -3,21 +3,14 @@ import PortlyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The free terminal: a strip of tabs along the top, iTerm-style, each a
+/// The free terminal: a thin strip of tabs along the top, iTerm-style, each a
 /// login shell that belongs to no project and starts in your home folder.
 /// The place for whatever is not a project's business: a quick look at a
 /// folder, a `brew upgrade`, a Claude Code chat about nothing in particular.
 ///
-/// Like `SessionView`, the outer view observes nothing so the window toolbar
-/// is not rebuilt on every title or activity change.
+/// Like a session it has no header and no toolbar: the strip holds the tabs,
+/// and at its right end the same three round buttons a session has.
 struct TerminalWorkspaceView: View {
-    var body: some View {
-        TerminalWorkspaceContent()
-            .toolbar { TerminalWorkspaceToolbar() }
-    }
-}
-
-private struct TerminalWorkspaceContent: View {
     @ObservedObject private var workspace = StudioWorkspace.shared
     @State private var draggingTabID: String?
 
@@ -32,8 +25,7 @@ private struct TerminalWorkspaceContent: View {
                 emptyState
             }
         }
-        .navigationTitle("Terminal")
-        .navigationSubtitle(subtitle)
+        .background(Color(nsColor: TerminalTheme.background))
         .onAppear {
             workspace.terminalWorkspaceVisible = true
             if workspace.terminalTabs.isEmpty {
@@ -48,11 +40,6 @@ private struct TerminalWorkspaceContent: View {
         .onChange(of: workspace.config.activeTerminalTabID) { focusActiveTab() }
     }
 
-    private var subtitle: String {
-        let count = workspace.terminalTabs.count
-        return count == 1 ? "1 tab" : "\(count) tabs"
-    }
-
     private func focusActiveTab() {
         guard let tab = workspace.activeTerminalTab else { return }
         DispatchQueue.main.async {
@@ -62,13 +49,14 @@ private struct TerminalWorkspaceContent: View {
 
     private var emptyState: some View {
         VStack(spacing: 10) {
-            NucleoIconView(.terminalSquare, size: 30)
-                .foregroundStyle(.tertiary)
+            NucleoIconView(.terminalSquare, size: 28)
+                .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.35))
             Text("No terminal open")
                 .font(PortlyTypography.bodyMedium)
+                .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.85))
             Text("A tab is a login shell starting in your home folder.")
                 .font(PortlyTypography.metadata)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(nsColor: TerminalTheme.foreground).opacity(0.5))
             Button("New Tab") { workspace.createTerminalTab() }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -77,65 +65,29 @@ private struct TerminalWorkspaceContent: View {
     }
 }
 
-// MARK: - Toolbar
-
-private struct TerminalWorkspaceToolbar: ToolbarContent {
-    var body: some ToolbarContent {
-        ToolbarItemGroup {
-            TerminalShortcutsButton()
-            Button {
-                StudioWorkspace.shared.createTerminalTab()
-            } label: {
-                NucleoLabel("New Tab", icon: .plus)
-            }
-            .help("Open a new tab at your home folder (⌘T)")
-            TerminalTextSizeControl()
-            Button {
-                let workspace = StudioWorkspace.shared
-                guard let tab = workspace.activeTerminalTab else { return }
-                workspace.existingTerminalTabRuntime(tab.id)?.clear()
-            } label: {
-                NucleoLabel("Clear", icon: .broom)
-            }
-            .help("Clear the current tab (⌘K)")
+/// What the third round button lists over the free terminal.
+@MainActor
+enum TerminalWorkspaceMenu {
+    static func items() -> [ControlsMenuItem] {
+        let workspace = StudioWorkspace.shared
+        var items: [ControlsMenuItem] = [
+            .action("New Tab", shortcut: .command("t")) { workspace.createTerminalTab() },
+            .action("Clear Terminal", shortcut: .command("k")) { workspace.perform(.clearTerminal) },
+        ]
+        if Workplace.isRemote {
+            items.append(.action("Write Prompt on This Mac", shortcut: .command("i")) { workspace.perform(.draftPrompt) })
         }
-    }
-}
-
-private struct TerminalShortcutsButton: View {
-    var body: some View {
-        Button {
-            ToolbarPopover.toggle(id: "shortcuts") { ShortcutsHelpPopover() }
-        } label: {
-            NucleoLabel("Shortcuts", icon: .info)
+        items.append(.separator)
+        if Workplace.isRemote {
+            items.append(SessionMenu.transfers(scope: .unfiled))
         }
-        .help("Keyboard shortcuts")
-    }
-}
-
-private struct TerminalTextSizeControl: View {
-    @ObservedObject private var workspace = StudioWorkspace.shared
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Button {
-                workspace.adjustTerminalFontSize(by: -1)
-            } label: {
-                NucleoLabel("Smaller Text", icon: .textSmaller)
-            }
-            .help("Smaller text (⌘−)")
-            Text("\(Int(workspace.terminalFontSize))")
-                .font(PortlyTypography.metric)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .frame(width: 22)
-            Button {
-                workspace.adjustTerminalFontSize(by: 1)
-            } label: {
-                NucleoLabel("Bigger Text", icon: .textBigger)
-            }
-            .help("Bigger text (⌘+)")
+        items.append(SessionMenu.things())
+        if Workplace.watchesThisMac {
+            items.append(KeepAwakeMenu.item())
         }
+        items.append(.separator)
+        items.append(contentsOf: SessionMenu.common())
+        return items
     }
 }
 
@@ -144,19 +96,52 @@ private struct TerminalTextSizeControl: View {
 /// The tabs, equal in width and shrinking together as more open, shoulder
 /// to shoulder with the `+` at the end; past a dozen the strip scrolls
 /// rather than crush them. The active tab is cut from the terminal's own
-/// black and runs straight into it, Chrome-style, with no gap below.
+/// black and runs straight into it, with no gap below. The round buttons sit
+/// at the right end of the strip, clear of the tabs.
 private struct TerminalTabStrip: View {
     @Binding var dragging: String?
 
     @ObservedObject private var workspace = StudioWorkspace.shared
 
-    private static let height: CGFloat = 40
+    private static let height: CGFloat = 30
     private static let edgePadding: CGFloat = 6
-    private static let minimumWidth: CGFloat = 112
-    private static let maximumWidth: CGFloat = 224
-    private static let newTabWidth: CGFloat = 30
+    private static let minimumWidth: CGFloat = 96
+    private static let maximumWidth: CGFloat = 196
+    private static let newTabWidth: CGFloat = 28
 
     var body: some View {
+        HStack(spacing: 0) {
+            tabs
+            HStack(spacing: 5) {
+                if Workplace.isRemote {
+                    TransfersIndicator(scope: .unfiled)
+                }
+                TerminalControls(
+                    closeHelp: "Close this tab (⌘W)",
+                    restartHelp: "New shell in this tab",
+                    onClose: { workspace.perform(.closePane) },
+                    onRestart: { workspace.perform(.resetPane) },
+                    menu: { TerminalWorkspaceMenu.items() }
+                )
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 9)
+        }
+        .frame(height: Self.height)
+        .background {
+            ZStack {
+                SidebarTheme.ground
+                // With no title bar, the strip's bare stretch moves the window.
+                WindowDragArea()
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        .contextMenu {
+            Button("New Tab") { workspace.createTerminalTab() }
+        }
+    }
+
+    private var tabs: some View {
         GeometryReader { proxy in
             let tabs = workspace.terminalTabs
             let activeID = workspace.activeTerminalTab?.id
@@ -171,6 +156,7 @@ private struct TerminalTabStrip: View {
                             TerminalTabButton(
                                 tab: tab,
                                 index: index,
+                                count: tabs.count,
                                 isActive: activeID == tab.id,
                                 // A hairline parts two resting tabs; the active one is its own edge.
                                 showsSeparator: next != nil && next != activeID && activeID != tab.id,
@@ -202,18 +188,14 @@ private struct TerminalTabStrip: View {
             }
         }
         .frame(height: Self.height)
-        .background(.regularMaterial)
-        .contextMenu {
-            Button("New Tab") { workspace.createTerminalTab() }
-        }
     }
 
     private var newTabButton: some View {
         Button {
             workspace.createTerminalTab()
         } label: {
-            NucleoIconView(.plus, size: 11)
-                .foregroundStyle(.secondary)
+            NucleoIconView(.plus, size: 9.5)
+                .foregroundStyle(SidebarTheme.ink.opacity(0.6))
                 .frame(width: Self.newTabWidth, height: Self.height)
                 .contentShape(Rectangle())
         }
@@ -223,11 +205,13 @@ private struct TerminalTabStrip: View {
     }
 }
 
-/// One tab: the cross on its left, the folder it is in, and what the shell
-/// is up to. A click switches on the spot; a double-click renames.
+/// One tab, on one line: the folder it is in, and a dot or a spinner for
+/// what the shell is up to, which gives way to the cross under the pointer.
+/// A click switches on the spot; a double-click renames.
 private struct TerminalTabButton: View {
     let tab: TerminalTab
     let index: Int
+    let count: Int
     let isActive: Bool
     let showsSeparator: Bool
     let width: CGFloat
@@ -243,13 +227,14 @@ private struct TerminalTabButton: View {
 
     /// Rounded at the top only: the bottom edge meets the terminal.
     private static let shape = UnevenRoundedRectangle(
-        topLeadingRadius: 8, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 8,
+        topLeadingRadius: 6, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 6,
         style: .continuous
     )
 
-    init(tab: TerminalTab, index: Int, isActive: Bool, showsSeparator: Bool, width: CGFloat, height: CGFloat) {
+    init(tab: TerminalTab, index: Int, count: Int, isActive: Bool, showsSeparator: Bool, width: CGFloat, height: CGFloat) {
         self.tab = tab
         self.index = index
+        self.count = count
         self.isActive = isActive
         self.showsSeparator = showsSeparator
         self.width = width
@@ -287,69 +272,48 @@ private struct TerminalTabButton: View {
 
     private var activity: PaneActivity { workspace.activity(for: tab.id) }
 
-    /// The active tab is terminal-coloured, so its text is the terminal's.
     private var ink: Color {
-        isActive ? Color(nsColor: TerminalTheme.foreground) : Color.primary.opacity(0.75)
+        SidebarTheme.ink.opacity(isActive ? 1 : 0.66)
     }
 
     private var dimInk: Color {
-        isActive ? Color(nsColor: TerminalTheme.foreground).opacity(0.55) : Color.secondary
-    }
-
-    private var pressHighlight: Color {
-        isActive ? Color(nsColor: TerminalTheme.foreground).opacity(0.14) : Color.primary.opacity(0.1)
+        SidebarTheme.ink.opacity(isActive ? 0.55 : 0.4)
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            closeButton
-            NucleoIconView(.terminal, size: 11)
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                if editing {
-                    TextField("Tab name", text: $draft)
-                        .textFieldStyle(.plain)
-                        .font(PortlyTypography.bodyMedium)
-                        .foregroundStyle(ink)
-                        .focused($nameFocused)
-                        .onSubmit(commitRename)
-                        .onExitCommand { editing = false }
-                        .onChange(of: nameFocused) { if !nameFocused, editing { commitRename() } }
-                } else {
-                    Text(title)
-                        .font(PortlyTypography.bodyMedium)
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Text(subtitle)
-                    .font(PortlyTypography.metadata)
-                    .foregroundStyle(hasExited ? Color.orange : dimInk)
+        HStack(spacing: 6) {
+            if editing {
+                TextField("Tab name", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(PortlyTypography.sidebarRowActive)
+                    .foregroundStyle(ink)
+                    .focused($nameFocused)
+                    .onSubmit(commitRename)
+                    .onExitCommand { editing = false }
+                    .onChange(of: nameFocused) { if !nameFocused, editing { commitRename() } }
+            } else {
+                Text(title)
+                    .font(isActive ? PortlyTypography.sidebarRowActive : PortlyTypography.sidebarRow)
+                    .foregroundStyle(hasExited ? Color.orange : ink)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
             }
             Spacer(minLength: 2)
-            statusIndicator
-            if index < 9, width >= 150 {
-                Text("⌘\(index + 1)")
-                    .font(PortlyTypography.metadata)
-                    .foregroundStyle(dimInk.opacity(0.7))
-                    .accessibilityHidden(true)
-            }
+            trailingSlot
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 9)
+        .padding(.leading, 10)
+        .padding(.trailing, 5)
         .frame(width: width, height: height)
         .background {
             Self.shape.fill(
-                isActive ? Color(nsColor: TerminalTheme.background) : Color.primary.opacity(hovering ? 0.06 : 0)
+                isActive ? Color(nsColor: TerminalTheme.background) : Color.white.opacity(hovering ? 0.05 : 0)
             )
         }
         .overlay(alignment: .trailing) {
             if showsSeparator {
                 Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(width: 1, height: 16)
+                    .fill(Color.white.opacity(0.1))
+                    .frame(width: 1, height: 12)
             }
         }
         .contentShape(Rectangle())
@@ -358,7 +322,7 @@ private struct TerminalTabButton: View {
         .animation(Motion.hover, value: hovering)
         .animation(Motion.state, value: activity)
         .contextMenu { menu }
-        .help(NSString(string: directory).abbreviatingWithTildeInPath)
+        .help(subtitle)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) tab")
         .accessibilityValue(subtitle)
@@ -379,23 +343,33 @@ private struct TerminalTabButton: View {
         }
     }
 
-    /// Always there on the active tab, on hover elsewhere; the space it
-    /// takes never changes so the title does not shift.
+    /// One fixed square at the right end: what the shell is up to at rest,
+    /// the cross under the pointer. Nothing shifts as one gives way.
+    private var trailingSlot: some View {
+        ZStack {
+            statusIndicator
+                .opacity(hovering ? 0 : 1)
+            closeButton
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+        }
+        .frame(width: 18, height: 18)
+    }
+
     private var closeButton: some View {
         Button {
             workspace.closeTerminalTab(tab.id)
         } label: {
-            NucleoIconView(.xmark, size: 9)
+            NucleoIconView(.xmark, size: 7.5)
                 .foregroundStyle(hoveringClose ? ink : dimInk)
                 .frame(width: 18, height: 18)
                 .background {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(hoveringClose ? pressHighlight : Color.clear)
+                        .fill(Color.white.opacity(hoveringClose ? 0.14 : 0))
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(isActive || hovering ? 1 : 0)
         .onHover { hoveringClose = $0 }
         .animation(Motion.hover, value: hoveringClose)
         .help("Close tab (⌘W)")
@@ -408,23 +382,24 @@ private struct TerminalTabButton: View {
         case .working:
             ProgressView()
                 .controlSize(.mini)
-                .frame(width: 12, height: 12)
+                .scaleEffect(0.75)
+                .frame(width: 10, height: 10)
                 .transition(.opacity)
                 .accessibilityLabel("Working")
         case .finished:
             Circle()
                 .fill(Color.accentColor)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
                 .shadow(color: Color.accentColor.opacity(0.5), radius: 3)
                 .transition(.opacity.combined(with: .scale(scale: 0.4)))
                 .accessibilityLabel("Finished, not seen yet")
         case .idle:
-            Circle()
-                .fill(hasExited ? Color.orange : runtime.isRunning ? ServerState.running.color : dimInk)
-                .frame(width: 6, height: 6)
-                .opacity(runtime.isRunning || hasExited ? 0.9 : 0.35)
-                .transition(.opacity)
-                .accessibilityHidden(true)
+            if hasExited {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -438,11 +413,10 @@ private struct TerminalTabButton: View {
         Button("New Tab") { workspace.createTerminalTab() }
         Button("New Tab Here") { workspace.createTerminalTab(directory: directory) }
         Divider()
-        let tabs = workspace.terminalTabs
         Button("Move Left") { workspace.moveTerminalTab(tab.id, by: -1) }
             .disabled(index == 0)
         Button("Move Right") { workspace.moveTerminalTab(tab.id, by: 1) }
-            .disabled(index == tabs.count - 1)
+            .disabled(index == count - 1)
         Divider()
         if hasExited {
             Button("New Shell") { runtime.restart() }
@@ -455,7 +429,7 @@ private struct TerminalTabButton: View {
         Divider()
         Button("Close Tab") { workspace.closeTerminalTab(tab.id) }
         Button("Close Other Tabs") { workspace.closeOtherTerminalTabs(tab.id) }
-            .disabled(tabs.count < 2)
+            .disabled(count < 2)
     }
 
     private func beginRename() {
@@ -526,7 +500,9 @@ private struct TerminalTabContent: View {
                 .id(tab.id)
         }
         .overlay(alignment: .bottom) { RemotePaneFooter(runtime: runtime) }
-        .background(Color(nsColor: TerminalTheme.background))
+        // Kept to its own frame: a background that reached for the window's
+        // top edge, as they do by default, would paint over the tab strip.
+        .background(Color(nsColor: TerminalTheme.background), ignoresSafeAreaEdges: [])
     }
 }
 

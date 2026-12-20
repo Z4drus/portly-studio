@@ -92,7 +92,7 @@ struct ChatHistoryPopover: View {
                 .onSubmit(resumeHighlighted)
                 .onKeyPress(.downArrow) { moveHighlight(by: 1); return .handled }
                 .onKeyPress(.upArrow) { moveHighlight(by: -1); return .handled }
-                .onExitCommand { ToolbarPopover.dismiss() }
+                .onExitCommand { ControlsPopover.dismiss() }
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -271,7 +271,7 @@ struct ChatHistoryPopover: View {
     }
 
     private func resume(_ chat: ClaudeChat) {
-        ToolbarPopover.dismiss()
+        ControlsPopover.dismiss()
         workspace.resumeChat(chat, fromSession: sessionID)
     }
 }

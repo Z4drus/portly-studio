@@ -16,6 +16,9 @@ struct PortlyApp: App {
                 .frame(minWidth: 900, minHeight: 560)
                 .onAppear { WindowOpener.registerCurrentWindow() }
         }
+        // No title bar: the sidebar and the terminal run to the top edge, and
+        // the window buttons show when the pointer goes to their corner.
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 660)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -25,7 +28,11 @@ struct PortlyApp: App {
                     .keyboardShortcut("t", modifiers: .command)
             }
             StudioCommands()
-            CommandGroup(after: .sidebar) {
+            CommandGroup(replacing: .sidebar) {
+                Button("Toggle Sidebar") { SidebarLayout.toggle() }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                Button("Find Project…") { SidebarLayout.findProject() }
+                    .keyboardShortcut("f", modifiers: .command)
                 Button("Things To-dos") { ThingsCenter.shared.toggleVisible() }
                     .keyboardShortcut("t", modifiers: [.command, .option])
             }
@@ -92,7 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         LoginEnvironment.resolveIfNeeded()
-        SidebarMotion.install()
         let presentation = AppPresentation.applyFromUserDefaults()
         WindowOpener.suppressMainWindowAtLaunch = presentation.usesAccessoryPolicy
     }

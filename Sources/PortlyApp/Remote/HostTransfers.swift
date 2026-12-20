@@ -29,6 +29,10 @@ struct HostTransfer: Identifiable, Equatable {
 
     let id: String
     var direction: Direction
+    /// The project it belongs to: the one files were dropped on, or the one
+    /// whose agent asked to show something. Nil for what no project asked
+    /// for, a free terminal's business.
+    var projectID: String?
     /// What travels: a file's name, or how many items.
     var title: String
     /// Where it goes.
@@ -45,7 +49,43 @@ struct HostTransfer: Identifiable, Equatable {
     }
 }
 
-/// Every transfer under way, for the toolbar. Main thread only.
+/// Which transfers and shown things a list is about: one project's, or what
+/// belongs to none (the free terminal). Each project sees its own, so the
+/// picture asked for three days ago somewhere else is not in the way here.
+enum TransferScope: Hashable {
+    case project(String)
+    /// Whatever no project of this app asked for.
+    case unfiled
+
+    /// The key a scope's history is kept under.
+    var key: String {
+        switch self {
+        case .project(let id): return id
+        case .unfiled: return "_unfiled"
+        }
+    }
+
+    func contains(projectID: String?) -> Bool {
+        switch self {
+        case .project(let id): return projectID == id
+        case .unfiled: return projectID == nil
+        }
+    }
+
+    /// The project a folder of the host belongs to: the one whose root it
+    /// is, or is inside of. The deepest root wins when projects nest.
+    static func projectID(forPath path: String, projects: [Project]) -> String? {
+        projects
+            .filter { project in
+                let root = project.root.hasSuffix("/") && project.root.count > 1 ? String(project.root.dropLast()) : project.root
+                return !root.isEmpty && (path == root || path.hasPrefix(root + "/"))
+            }
+            .max { $0.root.count < $1.root.count }?
+            .id
+    }
+}
+
+/// Every transfer under way. Main thread only.
 ///
 /// A transfer never holds the window: files dropped on a project start
 /// travelling and the terminal stays yours, so the prompt that speaks of them
@@ -60,12 +100,18 @@ final class HostTransfers: ObservableObject {
     private var cancellations: [String: () -> Void] = [:]
     private var lastPublished: [String: Date] = [:]
 
-    var active: [HostTransfer] { items.filter { !$0.state.isFinished } }
+    func items(in scope: TransferScope) -> [HostTransfer] {
+        items.filter { scope.contains(projectID: $0.projectID) }
+    }
 
-    /// The progress of everything under way as one number; nil when nothing
-    /// is, or nothing has a known size yet.
-    var overallFraction: Double? {
-        let running = active.filter { $0.total > 0 }
+    func active(in scope: TransferScope) -> [HostTransfer] {
+        items(in: scope).filter { !$0.state.isFinished }
+    }
+
+    /// The progress of everything under way in a scope as one number; nil
+    /// when nothing is, or nothing has a known size yet.
+    func overallFraction(in scope: TransferScope) -> Double? {
+        let running = active(in: scope).filter { $0.total > 0 }
         guard !running.isEmpty else { return nil }
         let total = running.reduce(Int64(0)) { $0 + $1.total }
         let moved = running.reduce(Int64(0)) { $0 + min($1.moved, $1.total) }
@@ -75,14 +121,23 @@ final class HostTransfers: ObservableObject {
     // MARK: Bookkeeping
 
     @discardableResult
-    func begin(direction: HostTransfer.Direction, title: String, destination: String, cancel: (() -> Void)? = nil) -> String {
+    func begin(
+        direction: HostTransfer.Direction,
+        projectID: String?,
+        title: String,
+        destination: String,
+        cancel: (() -> Void)? = nil
+    ) -> String {
         let id = UUID().uuidString
-        items.insert(HostTransfer(id: id, direction: direction, title: title, destination: destination), at: 0)
+        items.insert(
+            HostTransfer(id: id, direction: direction, projectID: projectID, title: title, destination: destination),
+            at: 0
+        )
         if let cancel { cancellations[id] = cancel }
         // The list is a glance at what happened lately, not a history.
         let finished = items.filter(\.state.isFinished)
-        if finished.count > 12 {
-            let dropped = Set(finished.suffix(finished.count - 12).map(\.id))
+        if finished.count > 40 {
+            let dropped = Set(finished.suffix(finished.count - 40).map(\.id))
             items.removeAll { dropped.contains($0.id) }
         }
         return id
@@ -124,8 +179,8 @@ final class HostTransfers: ObservableObject {
         finish(id, .cancelled)
     }
 
-    func clearFinished() {
-        items.removeAll { $0.state.isFinished }
+    func clearFinished(in scope: TransferScope) {
+        items.removeAll { $0.state.isFinished && scope.contains(projectID: $0.projectID) }
     }
 
     private func index(of id: String) -> Int? {
@@ -140,7 +195,7 @@ final class HostTransfers: ObservableObject {
         guard !urls.isEmpty else { return }
         let title = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
         let flag = CancelFlag()
-        let id = begin(direction: .toHost, title: title, destination: project.name) { flag.cancel() }
+        let id = begin(direction: .toHost, projectID: project.id, title: title, destination: project.name) { flag.cancel() }
         let alias = host.alias
         let root = project.root
         let projectID = project.id
@@ -294,6 +349,15 @@ enum HostCopy {
         return total
     }
 
+    /// How much of a file being received is there right now. Asked of the
+    /// file system each time: a `URL` keeps the size it was first told, on a
+    /// thread with no run loop to forget it, and the progress would stop at
+    /// the first reading.
+    private static func sizeOnDisk(_ url: URL) -> Int64 {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
     private static func sshArguments(alias: String, command: String) -> [String] {
         RemoteSSH.helperOptions() + [alias, command]
     }
@@ -440,8 +504,7 @@ enum HostCopy {
         defer { flag.whenCancelled(nil) }
 
         let complaints = exit.wait(readingErrorsFrom: errors) {
-            let size = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            progress(Int64(size))
+            progress(Self.sizeOnDisk(destination))
         }
         try? file.close()
         guard !flag.isCancelled, ssh.terminationStatus == 0 else {
@@ -497,8 +560,7 @@ enum HostCopy {
         defer { flag.whenCancelled(nil) }
 
         let complaints = exit.wait(readingErrorsFrom: errors) {
-            let size = (try? archive.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            progress(Int64(size))
+            progress(Self.sizeOnDisk(archive))
         }
         try? file.close()
         guard !flag.isCancelled, ssh.terminationStatus == 0 else {

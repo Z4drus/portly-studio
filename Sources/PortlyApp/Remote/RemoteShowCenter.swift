@@ -23,11 +23,12 @@ final class RemoteShowCenter: ObservableObject {
 
     @Published private(set) var notice: HostNotice?
     /// What agents on the host showed lately, here or on a phone, as the
-    /// host last listed it; nil until it was asked once.
-    @Published private(set) var history: ShowHistory.Listing?
-    @Published private(set) var isLoadingHistory = false
-    /// Why the host could not list it, the last time it was asked.
-    @Published private(set) var historyFailure: RemoteFailure?
+    /// host last listed it for each scope (a project, or none); missing
+    /// until it was asked once.
+    @Published private(set) var histories: [String: ShowHistory.Listing] = [:]
+    @Published private(set) var loadingHistories: Set<String> = []
+    /// Why the host could not list a scope, the last time it was asked.
+    @Published private(set) var historyFailures: [String: RemoteFailure] = [:]
 
     /// Requests already taken in this run: the host lists one until its
     /// answer is written, which a slow link may delay past the next look.
@@ -156,7 +157,10 @@ final class RemoteShowCenter: ObservableObject {
                 }
             default:
                 guard let path = item.path, let name = item.name else { continue }
-                switch await fetch(path: path, name: name, isFolder: item.kind == "folder", size: item.size ?? 0, action: action, requestID: request.id) {
+                switch await fetch(
+                    path: path, name: name, isFolder: item.kind == "folder", size: item.size ?? 0,
+                    action: action, requestID: request.id, projectID: projectID(of: request)
+                ) {
                 case .success(let local):
                     landed.append(local)
                     shown.append(describe(local, isFolder: item.kind == "folder", action: action))
@@ -179,18 +183,29 @@ final class RemoteShowCenter: ObservableObject {
 
     // MARK: What was shown before
 
-    /// Asks the host for its journal again. The list on screen stays until
-    /// the answer is in.
-    func loadHistory() async {
-        guard host.isConfigured, !isLoadingHistory else { return }
-        isLoadingHistory = true
-        defer { isLoadingHistory = false }
-        switch await ShowHistory.list(on: host) {
+    /// The project a request speaks for: the one whose folder the agent
+    /// worked in, else the one whose terminal it ran in.
+    private func projectID(of request: ShowRequest) -> String? {
+        let projects = Supervisor.shared.projects
+        if let cwd = request.cwd, let found = TransferScope.projectID(forPath: cwd, projects: projects) {
+            return found
+        }
+        return StudioWorkspace.shared.projectID(ofHostSession: request.session)
+    }
+
+    /// Asks the host for its journal again, for one project or for what
+    /// belongs to none. The list on screen stays until the answer is in.
+    func loadHistory(scope: TransferScope) async {
+        let key = scope.key
+        guard host.isConfigured, !loadingHistories.contains(key) else { return }
+        loadingHistories.insert(key)
+        defer { loadingHistories.remove(key) }
+        switch await ShowHistory.list(scope: scope, projects: Supervisor.shared.projects, on: host) {
         case .success(let listing):
-            history = listing
-            historyFailure = nil
+            histories[key] = listing
+            historyFailures[key] = nil
         case .failure(let failure):
-            historyFailure = failure
+            historyFailures[key] = failure
         }
     }
 
@@ -198,10 +213,10 @@ final class RemoteShowCenter: ObservableObject {
     /// was first shown on. It is the user asking, on this Mac, so the switch
     /// that lets the host show things by itself is not consulted; what the
     /// entry says is still the host's word, and is checked as any request is.
-    func showAgain(_ entry: ShownEntry) {
+    func showAgain(_ entry: ShownEntry, hostNow: TimeInterval) {
         let request = entry.request(
             id: "again-" + UUID().uuidString.prefix(8).lowercased(),
-            hostNow: history?.now ?? entry.createdAt
+            hostNow: hostNow
         )
         if let problem = request.problem(hostNow: request.createdAt) {
             say(shown: [], problems: [problem], landed: [], action: .open)
@@ -238,7 +253,8 @@ final class RemoteShowCenter: ObservableObject {
         isFolder: Bool,
         size: Int64,
         action: ShowRequest.Action,
-        requestID: String
+        requestID: String,
+        projectID: String?
     ) async -> Result<URL, RemoteFailure> {
         let fm = FileManager.default
         let folder = action == .download
@@ -253,6 +269,7 @@ final class RemoteShowCenter: ObservableObject {
         let flag = CancelFlag()
         let id = transfers.begin(
             direction: .fromHost,
+            projectID: projectID,
             title: name,
             destination: action == .download ? "Downloads" : "This Mac"
         ) { flag.cancel() }
